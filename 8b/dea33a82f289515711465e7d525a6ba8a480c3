@@ -1,0 +1,19 @@
+.github/workflows/android.yml
+  s_5ffcb8897f62ca::t_daf22acd7aa407 16,19,22,25-28,32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8bdea33a82f289515711465e7d525a6ba8a480c3",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
