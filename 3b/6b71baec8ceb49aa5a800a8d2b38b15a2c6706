@@ -1,0 +1,29 @@
+.gitignore
+  s_5ffcb8897f62ca::t_d30845a2a3d796 10-12
+app/build.gradle.kts
+  s_5ffcb8897f62ca::t_d30845a2a3d796 1-2,14,17-45
+README.md
+  s_5ffcb8897f62ca::t_4ac99b6e19d39d 3-4,13,17-18,61,65-71
+.github/workflows/android.yml
+  s_5ffcb8897f62ca::t_58df67ef4f0724 5,31,33,40-106
+docs/release-notes.md
+  s_5ffcb8897f62ca::t_4ac99b6e19d39d 1-10
+app/src/main/AndroidManifest.xml
+  s_5ffcb8897f62ca::t_d30845a2a3d796 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3b6b71baec8ceb49aa5a800a8d2b38b15a2c6706",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
