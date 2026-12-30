@@ -1,0 +1,61 @@
+.github/workflows/android.yml
+  s_5ffcb8897f62ca::t_c63739c35f06da 12-15
+app/src/test/java/dev/ktv/CatalogTest.kt
+  s_5ffcb8897f62ca::t_475bd7994afa16 10-20
+docs/release-notes.md
+  s_5ffcb8897f62ca::t_f369393758c6e2 1,3,5,7-18
+app/src/test/java/dev/ktv/HomeTest.kt
+  s_5ffcb8897f62ca::t_641171af98acd1 129-134,138
+  s_5ffcb8897f62ca::t_c2ecc0e5427a11 7,24,32,39,41-43,95-128,135-137,139-146
+  s_5ffcb8897f62ca::t_e418380ef1604b 147
+app/src/main/java/dev/ktv/data/Catalog.kt
+  s_5ffcb8897f62ca::t_f474ae66fe6331 20-23
+app/src/main/java/dev/ktv/MainActivity.kt
+  s_5ffcb8897f62ca::t_3c84219c3bc659 38,51-53,56,87,106,112,127,157,162-165,233,238,240,254-255,286-289,292-294,340-343,419-427
+  s_5ffcb8897f62ca::t_9517a5652737f1 16,241-253
+  s_5ffcb8897f62ca::t_ed0336277293e2 17,239,318
+app/src/main/java/dev/ktv/data/Sources.kt
+  s_5ffcb8897f62ca::t_8432977e399c08 20-21,27-28,35,39,116-123,129,132,134-137
+  s_5ffcb8897f62ca::t_475bd7994afa16 55,133
+app/src/test/java/dev/ktv/PlaylistTest.kt
+  s_5ffcb8897f62ca::t_475bd7994afa16 9-24
+app/src/test/java/dev/ktv/SubscriptionTest.kt
+  s_5ffcb8897f62ca::t_475bd7994afa16 10,41-42,45,53-60
+  s_5ffcb8897f62ca::t_12af25c26fcf81 61-62
+README.md
+  s_5ffcb8897f62ca::t_c63739c35f06da 7,31
+  s_5ffcb8897f62ca::t_bf7a17a318d4f0 32
+app/src/main/java/dev/ktv/data/Channel.kt
+  s_5ffcb8897f62ca::t_f474ae66fe6331 8,20-41,47
+  s_5ffcb8897f62ca::t_8432977e399c08 76
+app/src/main/java/dev/ktv/data/Subscription.kt
+  s_5ffcb8897f62ca::t_475bd7994afa16 50,53-57,62
+  s_5ffcb8897f62ca::t_8432977e399c08 7,21,25-30,51-52,58-60,107-116,122
+app/src/test/java/dev/ktv/LivePlayerTest.kt
+  s_5ffcb8897f62ca::t_632e21c21063be 1-66,79-84,87-89
+  s_5ffcb8897f62ca::t_c91e9945427c63 67-78
+  s_5ffcb8897f62ca::t_69a982f456c222 85-86
+app/src/test/java/dev/ktv/SourcesTest.kt
+  s_5ffcb8897f62ca::t_9daeefc94effb9 1-74
+app/src/main/java/dev/ktv/player/LivePlayer.kt
+  s_5ffcb8897f62ca::t_f900def082aee8 56,80-81,91,94,96,177-178,186
+  s_5ffcb8897f62ca::t_a961dfc5b0665f 50,67-68,74,88,100-103,112-126,141-144,147,153,156-167,214,220
+app/build.gradle.kts
+  s_5ffcb8897f62ca::t_c63739c35f06da 17-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "69319d584e911936403997f70351d9825f289c32",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
