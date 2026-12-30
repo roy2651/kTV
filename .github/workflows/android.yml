@@ -2,6 +2,7 @@ name: Android TV
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -27,11 +28,79 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           fi
       - name: Test, lint and build
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug lintRelease assembleDebug assembleRelease
       - name: Upload debug APK
+        if: github.event_name != 'pull_request' && github.ref_type != 'tag'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ktv-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Check version and prepare release files
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          dir=app/build/outputs/apk/release
+          version=$(jq -er '.elements[0].versionName' "$dir/output-metadata.json")
+          test "$GITHUB_REF_NAME" = "v$version"
+          jq -e '.applicationId == "io.github.roy2651.ktv" and .variantName == "release"' "$dir/output-metadata.json"
+          mkdir dist
+          cp "$dir/app-release-unsigned.apk" dist/unsigned.apk
+          git archive --format=zip --prefix="kTV-$GITHUB_REF_NAME/" -o "dist/kTV-$GITHUB_REF_NAME-source.zip" HEAD
+          cp docs/release-notes.md dist/notes.md
+      - name: Transfer unsigned build
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-input
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.repository == 'roy2651/kTV' && github.event_name == 'push' && github.ref_type == 'tag'
+    needs: verify
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-input
+      - name: Locate Android signing tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+      - name: Sign and verify kTV
+        shell: bash
+        env:
+          STORE: ${{ secrets.KTV_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.KTV_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$STORE" && test -n "$PASSWORD"
+          key=$(mktemp "$RUNNER_TEMP/ktv.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$key"
+          apk="kTV-$GITHUB_REF_NAME.apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias ktv --ks-pass env:PASSWORD --out "$apk" unsigned.apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > certificate.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 06700c42312a65d5ee370fa3f3401bd7fc5989f242fcb85031cf818787bcb548' certificate.txt
+          "$tools/zipalign" -c 4 "$apk"
+          sha256sum "$apk" "kTV-$GITHUB_REF_NAME-source.zip" > SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "kTV $GITHUB_REF_NAME" --notes-file notes.md \
+            "kTV-$GITHUB_REF_NAME.apk" "kTV-$GITHUB_REF_NAME-source.zip" SHA256SUMS

@@ -1,5 +1,7 @@
 # kTV
 
+[下载最新正式版](https://github.com/roy2651/kTV/releases/latest) · [版本说明](docs/release-notes.md) · [GitHub Actions](https://github.com/roy2651/kTV/actions/workflows/android.yml)
+
 适合安卓投影仪、电视和电视盒子的原生直播播放器。遥控器选台，Media3 全屏播放。无需账号、浏览器或自建服务器。
 
 **kTV 不附带直播频道或会员服务。** 添加自己有权使用的播放清单后即可选台。没有清单时，可以用内置的 8 秒测试片检查画面、运动流畅度和左右声道。
@@ -8,9 +10,11 @@
 
 ## 安装和使用
 
-1. 从 [Android TV 构建记录](https://github.com/roy2651/kTV/actions/workflows/android.yml) 中打开成功的构建，下载并解压 `ktv-debug`，在支持安装 APK 的 Android 6.0 及以上设备上安装 `app-debug.apk`。
+1. 在 [GitHub Releases](https://github.com/roy2651/kTV/releases/latest) 的 Assets 中下载签名版 APK，例如 `kTV-v1.0.0.apk`。通过 U 盘或设备文件管理器安装，要求 Android 6.0 及以上，且系统允许安装 APK。
 2. 在首页输入订阅地址，或从系统文件选择器导入本机或 U 盘上的 UTF-8 文件。部分电视系统没有文件选择器，可使用地址导入。
 3. 在「全部频道」用上下键选台，按确定播放。首次导入的清单中如有 CCTV-5，会优先选中该频道。后续启动优先选中上次从列表打开的频道。
+
+> 正式版和 0.1.0 测试版可以同时安装。两者的数据独立，请在正式版重新导入订阅，确认可用后再决定是否保留测试版。
 
 下面是使用**测试数据**生成的频道界面，图中频道不随 APK 提供。
 
@@ -54,11 +58,17 @@ https://example.org/two.m3u8
 需要 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 35.0.0。用 Android Studio 打开仓库，或配置好 `ANDROID_HOME` 后运行以下命令。
 
 ```sh
-./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew testDebugUnitTest lintDebug lintRelease assembleDebug assembleRelease
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-调试包仅用于测试。不同构建环境可能使用不同的调试证书，无法互相覆盖安装。更新时建议固定使用同一构建环境和签名。
+正式包使用 `io.github.roy2651.ktv`，调试包使用 `io.github.roy2651.ktv.debug`。本地没有签名配置时，Release 构建生成未签名的 `app-release-unsigned.apk`。签名配置文件为 `signing/keystore.properties`，包含 `storeFile`（相对仓库根目录）、`keyAlias`、`storePassword` 和 `keyPassword`。请妥善备份，切勿提交签名材料。
+
+## 正式发布
+
+更新版本号、递增 `versionCode` 并维护 `docs/release-notes.md`。推送与应用版本一致的标签（例如 `v1.0.0`）会触发校验和构建。独立的 `release` 任务从同名 GitHub 环境读取签名材料，核验证书指纹与 APK 对齐后发布 APK、源码包和 `SHA256SUMS`。普通分支不使用正式签名。
+
+## 代码结构
 
 | 路径 | 职责 |
 | --- | --- |

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,11 +11,38 @@ android {
     buildFeatures { viewBinding = true }
 
     defaultConfig {
-        applicationId = "dev.ktv"
+        applicationId = "io.github.roy2651.ktv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
+    }
+
+    val keyFile = rootProject.file("signing/keystore.properties")
+    val localSigning = if (keyFile.isFile) {
+        val props = Properties().apply { keyFile.inputStream().use { load(it) } }
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(props.getProperty("storeFile"))
+            storePassword = props.getProperty("storePassword")
+            keyAlias = props.getProperty("keyAlias")
+            keyPassword = props.getProperty("keyPassword")
+        }
+    } else null
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "launcher_label", "kTV 调试")
+        }
+        release {
+            resValue("string", "launcher_label", "kTV")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // On GitHub the build job has no keystore. Signing is isolated in the release environment.
+            signingConfig = localSigning
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
