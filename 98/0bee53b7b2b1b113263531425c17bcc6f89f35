@@ -1,0 +1,108 @@
+app/src/test/java/dev/ktv/SubscriptionTest.kt
+  s_5ffcb8897f62ca::t_82a7e2fc39fe2e 1-44
+app/src/main/java/dev/ktv/MainActivity.kt
+  s_5ffcb8897f62ca::t_ec9b28e9244dc4 1-29,32-33,35-57,61-63,65,67,71-74,78,92,100-101,103,105-114,155-163,165,167-170,173-174,180,182-184,186-190,194-217,220-228,234-240,242-249,252,255-268,270-288,290-325,329-367
+  s_5ffcb8897f62ca::t_9b234e223c1e86 115,117,120-154
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 289
+  s_5ffcb8897f62ca::t_810c67bd9bade1 30-31,34,58-60,64,66,68-70,75-77,79-91,93-99,102,104,116,118-119,164,166,171-172,175-179,181,185,191-193,218-219,229-233,241,250-251,253-254,269,326-328
+app/src/main/res/layout/home.xml
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 22
+  s_5ffcb8897f62ca::t_d005ca5cb5f549 1-7,11-21,39-77,79-80
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 78
+  s_5ffcb8897f62ca::t_0e9428436cbd34 8-10,23-38
+app/src/main/java/dev/ktv/player/PlayerActivity.kt
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 130
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 1-76,80-92,94-128,132,134-236
+  s_5ffcb8897f62ca::t_4406bb429d0926 77-79,93,129,131,133
+app/src/main/res/layout/channel.xml
+  s_5ffcb8897f62ca::t_d005ca5cb5f549 1,3-13
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 2
+app/src/test/java/dev/ktv/HomeTest.kt
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 40
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 12-39,43-146
+  s_5ffcb8897f62ca::t_7bb8ce9b6ae677 1-11,41-42,147
+.github/workflows/android.yml
+  s_5ffcb8897f62ca::t_07c560022e98dc 1-34
+app/src/main/res/color/control_text.xml
+  s_5ffcb8897f62ca::t_d005ca5cb5f549 1-6
+app/src/main/res/drawable/control.xml
+  s_5ffcb8897f62ca::t_d005ca5cb5f549 1-14
+gradle/wrapper/gradle-wrapper.properties
+  s_5ffcb8897f62ca::t_6bbed6e290d60c 3-4
+  s_5ffcb8897f62ca::t_04665dd265f5bd 1-2,5-8
+app/src/main/AndroidManifest.xml
+  s_5ffcb8897f62ca::t_25a82d0254d922 9
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-7,10-27
+  s_5ffcb8897f62ca::t_58e5e5d37a12cf 8
+gradle.properties
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-3
+app/src/main/res/drawable/ic_launcher.xml
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-5
+.gitignore
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-19
+app/src/main/java/dev/ktv/data/Subscription.kt
+  s_5ffcb8897f62ca::t_736c82f36028a1 1-39,41-89
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 40
+settings.gradle.kts
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-18
+app/src/test/java/dev/ktv/PlaylistTest.kt
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 29
+  s_5ffcb8897f62ca::t_82a7e2fc39fe2e 1-28,31-47
+  s_5ffcb8897f62ca::t_e5cf426cd64528 30
+app/src/test/java/dev/ktv/RouteOrderTest.kt
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 1-16
+app/src/main/res/xml/data_extraction.xml
+  s_5ffcb8897f62ca::t_25a82d0254d922 1-12
+app/src/main/res/values/ui.xml
+  s_5ffcb8897f62ca::t_d005ca5cb5f549 1-16,34-38
+  s_5ffcb8897f62ca::t_46570f52e418df 17-33
+app/src/main/java/dev/ktv/player/RouteOrder.kt
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 1-16
+README.md
+  s_5ffcb8897f62ca::t_5396eddb00f3f1 11
+  s_5ffcb8897f62ca::t_903f37c5d14342 1-10,12-71
+gradlew
+  s_5ffcb8897f62ca::t_6bbed6e290d60c 18-19,60,89,117,208,216
+  s_5ffcb8897f62ca::t_04665dd265f5bd 1-17,20-59,61-88,90-116,118-207,209-215,217-251
+app/src/main/res/values/styles.xml
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-11
+app/src/main/java/dev/ktv/data/Channel.kt
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 34
+  s_5ffcb8897f62ca::t_bdd246fb7254cf 6,8,14,25-26,32,60
+  s_5ffcb8897f62ca::t_736c82f36028a1 1-5,7,9-13,15-24,27-31,33,35-59,61-65
+app/src/main/java/dev/ktv/ui/PosterView.kt
+  s_5ffcb8897f62ca::t_b1bfae9fce8502 25-33,46,62,79-81,83-90,95-102,107,109
+  s_5ffcb8897f62ca::t_383bba358164c7 1-24,34-45,47-61,63-78,82,91-94,103-106,108,110-113
+app/src/main/java/dev/ktv/ui/ChannelAdapter.kt
+  s_5ffcb8897f62ca::t_ec9b28e9244dc4 1-52
+build.gradle.kts
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-4
+gradlew.bat
+  s_5ffcb8897f62ca::t_6bbed6e290d60c 16-17,73,77
+  s_5ffcb8897f62ca::t_04665dd265f5bd 1-15,18-72,74-76,78-94
+app/build.gradle.kts
+  s_5ffcb8897f62ca::t_ec9b28e9244dc4 9,37-40
+  s_5ffcb8897f62ca::t_7862a27a2de86f 1-8,10-36,41
+.gitattributes
+  s_5ffcb8897f62ca::t_b95e2ccdaca4a1 1-6
+app/src/main/res/drawable/tv_banner.xml
+  s_5ffcb8897f62ca::t_186d49a6868bcc 1-7
+app/src/main/res/drawable/wordmark.xml
+  s_5ffcb8897f62ca::t_e974130b4d2fd6 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "980bee53b7b2b1b113263531425c17bcc6f89f35",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
