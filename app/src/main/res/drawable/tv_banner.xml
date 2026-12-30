@@ -1,0 +1,7 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="160dp" android:height="90dp" android:gravity="fill">
+        <shape><solid android:color="#0B101A" /></shape>
+    </item>
+    <item android:width="112dp" android:height="49dp"
+        android:gravity="center" android:drawable="@drawable/wordmark" />
+</layer-list>

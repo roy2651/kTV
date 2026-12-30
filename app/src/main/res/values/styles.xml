@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">kTV</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">#0B101A</item>
+        <item name="android:colorAccent">#C1FC62</item>
+        <item name="android:navigationBarColor">#0B101A</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

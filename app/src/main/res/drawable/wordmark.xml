@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp" android:height="42dp"
+    android:viewportWidth="256" android:viewportHeight="112">
+    <!-- All ink stays inside x=8..248, including the italic overhang of the V. -->
+    <path android:fillColor="#152536" android:pathData="M28,12H76Q96,12 96,32V80Q96,100 76,100H28Q8,100 8,80V32Q8,12 28,12Z" />
+    <path android:fillColor="#C1FC62" android:pathData="M32,31H45L35,81H22ZM54,31L86,56L44,81Z" />
+    <path android:fillColor="#F5F8FC" android:pathData="M119,30H130L125,59L140,45H154L134,63L147,82H133L125,69L122,72L120,82H110Z" />
+    <path android:fillColor="#F5F8FC" android:pathData="M157,31H198L196,42H181L174,82H162L169,42H155Z" />
+    <path android:fillColor="#F5F8FC" android:pathData="M202,31H214L218,68L235,31H248L223,82H208Z" />
+</vector>
