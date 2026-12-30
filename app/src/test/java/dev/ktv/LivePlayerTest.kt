@@ -1,0 +1,89 @@
+package dev.ktv
+
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.ui.PlayerView
+import dev.ktv.data.Channel
+import dev.ktv.player.LivePlayer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LivePlayerTest {
+    private val one = "http://127.0.0.1:1/one.m3u8"
+    private val two = "http://127.0.0.1:1/two.m3u8"
+    private val channel = Channel("新闻", "本地", listOf(one, two))
+
+    private fun withPlayer(test: (LivePlayer, Player) -> Unit) {
+        val view = PlayerView(RuntimeEnvironment.getApplication())
+        val player = LivePlayer(view) {}
+        try {
+            test(player, requireNotNull(view.player))
+        } finally {
+            player.release()
+        }
+        assertNull(view.player)
+    }
+
+    @Test fun unsupportedManifestCannotCrashAutoplay() = withPlayer { player, engine ->
+        val missingModule = "http://127.0.0.1:1/stream.ism/Manifest"
+        player.tune(channel.copy(routes = listOf(missingModule, two)), immediate = true)
+        assertEquals(1, player.index)
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+        player.tune(channel.copy(routes = listOf(missingModule)), immediate = true)
+        assertTrue(player.failed)
+    }
+
+    @Test fun expiredWindowGetsOneFreshStartBeforeFallback() = withPlayer { player, _ ->
+        player.tune(channel, immediate = true)
+        player.onRenderedFirstFrame()
+        val expired = PlaybackException("expired", null, PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+        player.onPlayerError(expired)
+        assertEquals(0, player.index)
+        assertFalse(player.hasFrame)
+        player.onPlayerError(expired)
+        assertEquals(1, player.index)
+        player.onPlayerError(expired)
+        assertTrue(player.failed)
+    }
+
+    @Test fun pausedRefreshErrorCannotStartAnotherRoute() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true)
+        player.onRenderedFirstFrame()
+        player.toggle()
+        player.onPlayerError(PlaybackException("offline", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+        assertFalse(engine.playWhenReady)
+        assertEquals(0, player.index)
+        player.toggle()
+        assertTrue(engine.playWhenReady)
+        assertEquals(0, player.index)
+    }
+
+    @Test fun replacingPausedChannelUrlsWaitsForExplicitResume() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true)
+        player.onRenderedFirstFrame()
+        player.toggle()
+        player.tune(channel.copy(routes = listOf(two)), immediate = true)
+        assertFalse(engine.playWhenReady)
+        assertTrue(player.paused)
+        player.toggle()
+        assertTrue(engine.playWhenReady)
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+    }
+
+    @Test fun emptyStreamTriesBackupAndRemembersItAcrossReordering() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true)
+        player.onPlaybackStateChanged(Player.STATE_ENDED)
+        assertEquals(1, player.index)
+        player.onRenderedFirstFrame()
+        player.tune(LivePlayer.sample, immediate = true)
+        player.tune(channel.copy(routes = listOf("http://127.0.0.1:1/new.m3u8", one, two)), immediate = true)
+        assertEquals(2, player.index)
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+    }
+}

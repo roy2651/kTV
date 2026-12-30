@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.content.Context
+import android.os.Bundle
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
@@ -20,6 +21,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAlertDialog
 import java.io.File
 import java.time.Duration
 
@@ -27,16 +29,18 @@ import java.time.Duration
 @Config(sdk = [34], qualifiers = "zh-rCN-w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeTest {
-    private fun withHome(test: (MainActivity) -> Unit) {
+    private fun withHome(state: Bundle? = null, extra: String = "", test: (MainActivity) -> Unit) {
         // Keep tests independent of public streams. The invalid local endpoint never leaves the device.
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("viewing", Context.MODE_PRIVATE).edit().putString("mode", "PERSONAL").apply()
         File(app.filesDir, "playlist.cache").writeText(
             "123\n\n新闻,#genre#\n本地新闻,http://127.0.0.1:1/one.m3u8\n" +
                 "体育,#genre#\n体育频道,http://127.0.0.1:1/two.m3u8\n" +
-                "体育频道,http://127.0.0.1:1/backup.m3u8\nCCTV-5,http://127.0.0.1:1/three.m3u8"
+                "体育频道,http://127.0.0.1:1/backup.m3u8\nCCTV-5,http://127.0.0.1:1/three.m3u8\n" + extra
         )
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup().visible().windowFocusChanged(true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        if (state == null) controller.setup() else controller.setup(state)
+        controller.visible().windowFocusChanged(true)
         try {
             val activity = controller.get()
             val main = shadowOf(Looper.getMainLooper())
@@ -86,6 +90,59 @@ class HomeTest {
     private fun key(activity: MainActivity, code: Int) {
         activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    @Test fun returningFromPickerWaitsForExistingSubscriptionBeforeConfirming() {
+        val state = Bundle().apply { putString("pendingDocument", "content://test/playlist") }
+        withHome(state) { activity ->
+            val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+            assertEquals("替换个人订阅？", shadowOf(dialog).title)
+            dialog.cancel()
+            assertEquals(3, activity.findViewById<ListView>(R.id.channels).count)
+        }
+    }
+
+    @Test fun restoresLegacyFavoritesAndRemovingLastSelectsThePreviousStation() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putString("lastChannel", "stream/CCTV5")
+            .putStringSet("stars", setOf("stream/本地新闻", "stream/体育频道", "stream/CCTV5")).apply()
+        withHome { activity ->
+            val title = activity.findViewById<TextView>(R.id.title)
+            val list = activity.findViewById<ListView>(R.id.channels)
+            assertEquals("CCTV-5", title.text)
+            assertTrue(activity.findViewById<View>(R.id.star).isActivated)
+            activity.findViewById<View>(R.id.stars).performClick()
+            assertEquals(3, list.count)
+            activity.findViewById<View>(R.id.star).performClick()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            assertEquals("体育频道", title.text)
+            assertEquals(1, list.selectedItemPosition)
+        }
+    }
+
+    @Test fun leavingFullscreenRevealsThePlayingStationBeyondTheOriginalViewport() {
+        val extra = (4..15).joinToString("\n") { "本地台$it,http://127.0.0.1:1/$it.m3u8" }
+        withHome(extra = extra) { activity ->
+            val main = shadowOf(Looper.getMainLooper())
+            val list = activity.findViewById<ListView>(R.id.channels)
+            assertTrue(list.hasFocus())
+            assertEquals(0, list.selectedItemPosition)
+            // The first localhost request may already have failed. Enter on the second
+            // channel while its tune is pending, so OK cannot be treated as "retry".
+            key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+            main.idleFor(Duration.ofMillis(50))
+            assertEquals(1, list.selectedItemPosition)
+            key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+            main.idleFor(Duration.ofMillis(100))
+            assertEquals(View.GONE, list.visibility)
+            repeat(9) { key(activity, KeyEvent.KEYCODE_DPAD_DOWN) }
+            activity.onBackPressedDispatcher.onBackPressed()
+            main.idleFor(Duration.ofMillis(100))
+            assertEquals("本地台11", activity.findViewById<TextView>(R.id.title).text)
+            assertEquals(10, list.selectedItemPosition)
+            assertTrue(list.hasFocus())
+            assertTrue(10 in list.firstVisiblePosition..list.lastVisiblePosition)
+        }
     }
 
     @Test fun autoPreviewDebouncesAndUsesTheSamePlayerInFullscreen() = withHome { activity ->

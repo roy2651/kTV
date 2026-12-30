@@ -17,24 +17,26 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     private val timer = Runnable { refresh() }
     private var active = false
     private var closed = false
-    private var loaded = false
+    var loaded = false
+        private set
     private var fixed = emptyList<Channel>()
     private var community = Subscription()
     private var fetching = false
     var personal = Subscription()
         private set
-    private var editing = false
+    private var replacing = false
+    private var refreshingPersonal = false
     var mode = Mode.entries.find { it.name == prefs.getString("mode", "") } ?: Mode.ALL
         private set
     private var onlineStatus = ""
     val channels get() = when (mode) {
         Mode.ALL -> Catalog.merge(personal.channels, fixed, community.channels)
         Mode.FIXED -> fixed
-        Mode.PERSONAL -> personal.channels
+        Mode.PERSONAL -> Catalog.merge(personal.channels)
     }
     val status get() = when {
         !loaded -> "正在读取频道…"
-        editing -> "正在更新订阅…"
+        replacing || refreshingPersonal -> "正在更新订阅…"
         mode != Mode.ALL -> mode.label
         fetching -> "更新中"
         else -> onlineStatus
@@ -50,7 +52,7 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
                 fixed = bundled
                 personal = cached
                 community = last
-                if (mode == Mode.PERSONAL && cached.channels.isEmpty()) mode = Mode.ALL
+                if (mode == Mode.PERSONAL && cached.channels.isEmpty()) mode = Mode.FIXED
                 loaded = true
                 changed(true)
                 if (active) refresh()
@@ -111,18 +113,28 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     }
 
     fun edit(replace: Boolean = true, silent: Boolean = false, action: SubscriptionStore.() -> Subscription) {
-        if (!loaded || editing) return report("正在读取订阅，请稍候")
-        editing = true
+        // A file picker can return just after onStart launches a refresh. Queue the user's
+        // replacement behind that refresh so it wins, without starting two concurrent writers.
+        if (!loaded || replacing || (!replace && refreshingPersonal)) {
+            if (!silent) report("正在读取订阅，请稍候")
+            return
+        }
+        if (replace) replacing = true else refreshingPersonal = true
+        val startingMode = mode
         changed(false)
         personalIo.execute {
             val result = runCatching { mine.action() }
             handler.post {
                 if (closed) return@post
-                editing = false
+                if (replace) replacing = false else refreshingPersonal = false
                 result.onSuccess {
                     personal = it
-                    if (replace && (mode == Mode.FIXED || it.channels.isEmpty())) choose(Mode.ALL)
-                    else changed(true)
+                    when {
+                        mode == Mode.PERSONAL && it.channels.isEmpty() -> choose(Mode.FIXED)
+                        replace && startingMode == Mode.FIXED && mode == Mode.FIXED &&
+                            it.channels.isNotEmpty() -> choose(Mode.PERSONAL)
+                        else -> changed(true)
+                    }
                     if (!silent && it.channels.isNotEmpty()) report("订阅已更新，共 ${it.channels.size} 个频道")
                 }.onFailure {
                     if (!silent) report("订阅读取失败，已保留原清单")

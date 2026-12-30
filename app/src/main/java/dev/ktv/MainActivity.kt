@@ -13,6 +13,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.isVisible
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import dev.ktv.data.*
@@ -33,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private var fullscreen = false
     private var sample = false
     private var savedId: String? = null
+    private var pendingDocument: Uri? = null
     private val current get() = list.items.getOrNull(list.highlighted)
     private val playing get() = if (sample) LivePlayer.sample else current
     private val padding by lazy { with(ui.root) { intArrayOf(paddingLeft, paddingTop, paddingRight, paddingBottom) } }
@@ -45,10 +48,12 @@ class MainActivity : ComponentActivity() {
         val state = savedInstanceState
         ui = HomeBinding.inflate(layoutInflater)
         setContentView(ui.root)
-        savedId = state?.getString("current") ?: prefs.getString("lastChannel", null)
+        savedId = (state?.getString("current") ?: prefs.getString("lastChannel", null))
+            ?.let(Catalog::canonicalId)
+        pendingDocument = state?.getString("pendingDocument")?.toUri()
         group = state?.getString("group")
         tab = state?.getString("tab")?.let(Tab::valueOf) ?: Tab.STREAMS
-        list.stars = prefs.getStringSet("stars", emptySet()).orEmpty()
+        list.stars = prefs.getStringSet("stars", emptySet()).orEmpty().mapTo(mutableSetOf(), Catalog::canonicalId)
         ui.channels.adapter = list
         ui.channels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -79,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 showTab(tab, current?.id ?: savedId, preserveFocus = list.count > 0)
             }
             render()
+            handleDocument()
         }, ::notifyUser)
         sources.open()
         if (state?.getBoolean("full") == true) setFullscreen(true)
@@ -97,11 +103,13 @@ class MainActivity : ComponentActivity() {
         player = LivePlayer(ui.video, ::render)
         playing?.let { player?.tune(it, immediate = true) }
         sources.start()
+        handleDocument()
     }
 
     override fun onStop() {
         sources.stop()
         ui.notice.removeCallbacks(hideInfo)
+        ui.notice.visibility = View.GONE
         player?.release()
         player = null
         super.onStop()
@@ -116,6 +124,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("group", group)
         outState.putString("tab", tab.name)
         outState.putString("current", current?.id ?: savedId)
+        outState.putString("pendingDocument", pendingDocument?.toString())
         outState.putBoolean("full", fullscreen && !sample)
         super.onSaveInstanceState(outState)
     }
@@ -145,11 +154,15 @@ class MainActivity : ComponentActivity() {
         setFullscreen(true)
     }
 
-    private fun showInfo() {
+    private fun updateInfoText() {
         val entry = playing ?: return
         val engine = player ?: return
         ui.notice.text = if (sample) "本地测试   ·   720p / 50 fps   ·   左右声道交替"
             else "${entry.name}   ${engine.size}    ·    线路 ${engine.index + 1}/${entry.routes.size}     ↑ ↓ 换台    ← → 切线路"
+    }
+
+    private fun showInfo() {
+        updateInfoText()
         ui.notice.removeCallbacks(hideInfo)
         ui.notice.visibility = View.VISIBLE
         ui.notice.postDelayed(hideInfo, 3200)
@@ -217,9 +230,27 @@ class MainActivity : ComponentActivity() {
         val rows = ui.channels
         val height = (rows.getChildAt(0)?.height ?: 0) + rows.dividerHeight
         val top = (index - rows.firstVisiblePosition) * height
-        rows.requestFocus()
+        focusChannels()
         rows.setSelectionFromTop(index, top.coerceIn(0, (rows.height - height).coerceAtLeast(0)))
         select(index)
+    }
+
+    private fun focusChannels() {
+        if (ui.channels.hasFocus() && !ui.channels.isInTouchMode && ui.channels.selectedItemPosition >= 0) return
+        // TV launchers and file pickers can leave the window in touch mode with no focused view.
+        ui.channels.requestFocusFromTouch()
+        // ListView can clear its selection when it lays out its first rows or comes back from GONE.
+        ui.channels.doOnNextLayout { view ->
+            val rows = ui.channels
+            if (!fullscreen && view.hasFocus() && rows.selectedItemPosition < 0 && current != null) {
+                rows.post {
+                    if (!fullscreen && rows.hasFocus() && rows.selectedItemPosition < 0) {
+                        rows.requestFocusFromTouch()
+                        rows.setSelection(list.highlighted)
+                    }
+                }
+            }
+        }
     }
 
     private fun chooseGroup() {
@@ -251,12 +282,16 @@ class MainActivity : ComponentActivity() {
             Tab.STREAMS -> ui.mine.id
             Tab.STARS -> ui.stars.id
         }
-        list.items = items
         val index = items.indexOfFirst { it.id == selected }.coerceAtLeast(0)
+        val oldTop = if (preserveFocus && !fullscreen && items[index].id == current?.id) {
+            ui.channels.getChildAt(list.highlighted - ui.channels.firstVisiblePosition)?.top
+        } else null
+        list.items = items
         list.highlighted = index
         list.notifyDataSetChanged()
-        if (!fullscreen && !preserveFocus) ui.channels.requestFocus()
-        ui.channels.setSelection(index)
+        if (!fullscreen && (!preserveFocus || ui.root.findFocus() == null)) focusChannels()
+        if (oldTop != null) ui.channels.setSelectionFromTop(index, oldTop)
+        else ui.channels.setSelection(index)
         select(index)
     }
 
@@ -280,6 +315,7 @@ class MainActivity : ComponentActivity() {
     private fun render() {
         val entry = playing ?: return
         val engine = player ?: return
+        if (fullscreen && ui.notice.isVisible) updateInfoText()
         val starred = entry.id in list.stars
         ui.star.text = if (starred) "★  已收藏" else "☆  收藏"
         ui.star.isActivated = starred
@@ -301,7 +337,10 @@ class MainActivity : ComponentActivity() {
         prefs.edit { putStringSet("stars", list.stars) }
         if (tab == Tab.STARS) {
             if (list.count == 1) showTab(Tab.STREAMS, id)
-            else showTab(Tab.STARS, list.items.getOrNull(list.highlighted + 1)?.id)
+            else {
+                val neighbor = list.items.getOrNull(list.highlighted + 1) ?: list.items[list.highlighted - 1]
+                showTab(Tab.STARS, neighbor.id)
+            }
         } else {
             list.notifyDataSetChanged()
             render()
@@ -377,7 +416,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private val documents = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@registerForActivityResult
+        pendingDocument = uri
+        handleDocument()
+    }
+
+    private fun handleDocument() {
+        val uri = pendingDocument ?: return
+        // After process recreation the picker can return before the previous subscription is read.
+        if (!sources.loaded || player == null || isFinishing) return
+        pendingDocument = null
         if (sources.personal.channels.isEmpty()) importSelection(uri)
         else AlertDialog.Builder(this).setTitle("替换个人订阅？")
             .setMessage("新文件解析成功后会替换原来的个人清单及其自动更新地址。")

@@ -4,7 +4,7 @@
 
 [版本说明](docs/release-notes.md) · [正式版下载](https://github.com/roy2651/kTV/releases/latest) · [GitHub Actions](https://github.com/roy2651/kTV/actions/workflows/android.yml)
 
-> 当前 `main` 为 **2.0.0-rc.1**，支持固定清单、在线更新和自动预览。已发布的 [1.0.0](https://github.com/roy2651/kTV/releases/tag/v1.0.0) 需要自行导入频道。设备要求 Android 6.0 或以上。
+> [**下载 kTV 2.0.0 签名版 APK**](https://github.com/roy2651/kTV/releases/download/v2.0.0/kTV-v2.0.0.apk) · Android 6.0 或以上。可直接覆盖安装 1.0.0 正式版或 2.0.0-rc.1，保留个人订阅与收藏。
 
 ![Android TV 模拟器中，第一条测试线路失效后自动切换到第二条线路播放测试片](docs/channels.png)
 
@@ -27,6 +27,8 @@
 默认合并三种来源，同名频道优先保留个人清单的名称和分组，相同线路地址去重。在线清单只取指定电视分组中的域名型 HLS 地址，过滤推广视频、更新提示和不符合条件的条目。单份清单上限 2 MiB。在线和个人清单分开缓存，更新失败会保留原文件。应用关闭后没有定时服务。
 
 进入「播放源 → 频道来源」可切换为「仅固定清单」或「仅我的订阅」。后者在添加个人清单后显示。这两种模式都不再定时请求社区清单。
+
+在「仅固定清单」中导入订阅会切换到「仅我的订阅」。如果个人清单被删除或无法读取，单一来源模式会回到「仅固定清单」。需要社区清单时可以手动切换回合并模式。
 
 <details>
 <summary>查看来源设置与个人清单示例</summary>

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -17,10 +18,16 @@ data class Subscription(
     fun needsRefresh(now: Long) = url.isNotBlank() && now - updatedAt >= 6 * 60 * 60 * 1000L
 }
 
-/** Single writer. A failed download or invalid list must not replace the last good snapshot. */
+/** Network I/O stays outside the process-wide lock used by readers and writers of each AtomicFile. */
 class SubscriptionStore(private val context: Context, private val online: Boolean = false) {
     private val filename = if (online) "community.cache" else "playlist.cache"
     private val cache = AtomicFile(File(context.filesDir, filename))
+    private val lock = if (online) communityLock else personalLock
+
+    private companion object {
+        val communityLock = Any()
+        val personalLock = Any()
+    }
 
     private fun parse(text: String, url: String) =
         if (online) Catalog.online(text) else Playlist.parse(text, url)
@@ -40,12 +47,19 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
     }
 
     fun read(): Subscription {
-        if (!cache.baseFile.exists()) return Subscription()
-        return cache.openRead().bufferedReader().use { reader ->
-            val updated = reader.readLine()?.toLongOrNull() ?: throw IOException()
-            val url = reader.readLine() ?: throw IOException()
-            Subscription(parse(reader.readText(), url), url, updated)
+        val (updated, url, text) = synchronized(lock) {
+            // openRead restores a legacy .bak even if the base file is missing.
+            try {
+                cache.openRead().bufferedReader().use { reader ->
+                    val updated = reader.readLine()?.toLongOrNull() ?: throw IOException()
+                    val url = reader.readLine() ?: throw IOException()
+                    Triple(updated, url, reader.readText())
+                }
+            } catch (_: FileNotFoundException) {
+                return Subscription()
+            }
         }
+        return Subscription(parse(text, url), url, updated)
     }
 
     fun importFile(uri: Uri): Subscription {
@@ -90,19 +104,22 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
         val channels = parse(text, url)
         require(channels.isNotEmpty())
         val result = Subscription(channels, url, System.currentTimeMillis())
-        val output = cache.startWrite()
-        try {
-            output.write("${result.updatedAt}\n$url\n$text".toByteArray())
-            cache.finishWrite(output)
-        } catch (e: Exception) {
-            cache.failWrite(output)
-            throw e
+        val bytes = "${result.updatedAt}\n$url\n$text".toByteArray()
+        synchronized(lock) {
+            val output = cache.startWrite()
+            try {
+                output.write(bytes)
+                cache.finishWrite(output)
+            } catch (e: Exception) {
+                cache.failWrite(output)
+                throw e
+            }
         }
         return result
     }
 
     fun clear(): Subscription {
-        cache.delete()
+        synchronized(lock) { cache.delete() }
         return Subscription()
     }
 }

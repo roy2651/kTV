@@ -6,6 +6,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaylistTest {
+    @Test fun requiresActualMediaOrVariantForHls() {
+        val url = "https://tv.example.org/live/index.m3u8"
+        val media = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:7.5,\n"
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3500000\n"
+        for (body in listOf(media, master, "#EXT-X-VERSION:3", media + "file:///tmp/local.ts")) {
+            assertTrue(Playlist.parse(body, url).isEmpty())
+        }
+        assertTrue(Playlist.parse(media + "segment.ts", url).single().hls)
+        assertTrue(Playlist.parse(master + "../sd/index.m3u8", url).single().hls)
+    }
+
+    @Test fun bareHttpUrlCanContainCommas() {
+        val url = "https://tv.example.org/live.m3u8?channels=one,two"
+        assertEquals(url, Playlist.parse(url).single().routes.single())
+    }
+
     @Test fun ignoresDirectivesAndCombinesDuplicateNamesInOrder() {
         val text = """
             #EXTM3U

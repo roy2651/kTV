@@ -17,6 +17,10 @@ object Catalog {
         return "CCTV-" + match.groupValues[1] + if (match.groupValues[2].isEmpty()) "" else "+"
     }
 
+    /** Normalize preferences written by versions which used the original display name as ID. */
+    fun canonicalId(id: String): String =
+        if (id.startsWith("stream/")) "stream/${key(id.removePrefix("stream/"))}" else id
+
     fun online(text: String): List<Channel> {
         val channels = Playlist.parse(text).mapNotNull { channel ->
             val group = channel.group.removeSuffix("频道")

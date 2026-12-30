@@ -7,6 +7,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CatalogTest {
+    @Test fun idsSurviveSourceChangesWhilePreservingUserLabels() {
+        val fixed = Playlist.parse("CCTV-1,https://tv.example.org/news")
+        val personal = Playlist.parse("cctv1,https://example.org/home")
+        val merged = Catalog.merge(personal, fixed).single()
+        assertEquals("cctv1", merged.name)
+        assertEquals(fixed.single().id, merged.id)
+        assertEquals(merged.id, Catalog.canonicalId("stream/CCTV1"))
+        assertEquals("stream/CCTV-5+", Catalog.canonicalId("stream/CCTV5PLUS"))
+        assertNotEquals(Catalog.canonicalId("stream/CCTV5"), Catalog.canonicalId("stream/CCTV5+"))
+    }
+
     @Test fun dropsPromotionsAndLocalTargetsButPreservesPersonalLanRoutes() {
         val web = Catalog.online("""
             央视频道,#genre#

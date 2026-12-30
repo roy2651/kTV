@@ -5,7 +5,7 @@ import java.util.Locale
 
 data class Channel(val name: String, val group: String, val routes: List<String>, val hls: Boolean = false) {
     init { require(routes.isNotEmpty()) }
-    val id = "stream/$name"
+    val id = Catalog.canonicalId("stream/$name")
 }
 
 object Playlist {
@@ -17,12 +17,34 @@ object Playlist {
             !uri.host.isNullOrBlank() && uri.userInfo == null && uri.port in -1..65535
     }.getOrDefault(false)
 
+    // An error response or incomplete HLS header must not replace a cached channel list.
+    private fun hasMedia(input: String, sourceUrl: String): Boolean {
+        val base = URI(sourceUrl)
+        val lines = input.lineSequence().map(String::trim).filter(String::isNotEmpty).iterator()
+        if (!lines.hasNext() || !lines.next().equals("#EXTM3U", true)) return false
+        var expectUri = false
+        for (line in lines) {
+            when {
+                line.startsWith("#EXT-X-STREAM-INF:", true) -> expectUri = true
+                line.startsWith("#EXTINF:", true) ->
+                    expectUri = (line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0) > 0
+                line.startsWith('#') -> continue
+                expectUri -> {
+                    val target = runCatching { base.resolve(line) }.getOrNull()
+                    if (target != null && isHttpUrl(target.toString())) return true
+                    expectUri = false
+                }
+            }
+        }
+        return false
+    }
+
     // A media manifest describes one channel. Never show segments or bitrate variants as stations.
     fun parse(text: String, sourceUrl: String? = null): List<Channel> {
         val input = text.removePrefix("\uFEFF")
         if (input.trimStart().startsWith("<")) return emptyList()
         if (input.lineSequence().any { it.trimStart().startsWith("#EXT-X-", true) }) {
-            if (sourceUrl == null || !isHttpUrl(sourceUrl)) return emptyList()
+            if (sourceUrl == null || !isHttpUrl(sourceUrl) || !hasMedia(input, sourceUrl)) return emptyList()
             return listOf(Channel(URI(sourceUrl).host, "HLS", listOf(sourceUrl), hls = true))
         }
 
@@ -51,13 +73,13 @@ object Playlist {
                     pending?.let { (name, group) -> add(name, group, line) }
                     pending = null
                 }
+                line.startsWith("http", ignoreCase = true) && isHttpUrl(line) -> add(URI(line).host, "直播", line)
                 line.contains(',') -> {
                     val name = line.substringBefore(',').trim()
                     val address = line.substringAfter(',').trim()
                     if (address.equals("#genre#", true)) txtGroup = name
                     else add(name, txtGroup, address)
                 }
-                isHttpUrl(line) -> add(URI(line).host, "直播", line)
             }
         }
         return routes.map { (name, urls) -> Channel(name, groups.getValue(name), urls.toList()) }

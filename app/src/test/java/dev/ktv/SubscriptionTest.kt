@@ -7,6 +7,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
@@ -37,14 +38,26 @@ class SubscriptionTest {
 
     @Test fun invalidUpdateLeavesLastGoodCacheIntact() {
         val store = SubscriptionStore(RuntimeEnvironment.getApplication())
-        respond(listOf("体育,http://localhost/first.m3u8", "<html>unavailable</html>")) { url ->
+        respond(listOf("体育,http://localhost/first.m3u8", "<html>unavailable</html>",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,")) { url ->
             val first = store.fetch(url)
+            assertThrows(IllegalArgumentException::class.java) { store.fetch(url) }
             assertThrows(IllegalArgumentException::class.java) { store.fetch(url) }
             assertEquals(first.updatedAt, store.read().updatedAt)
             assertEquals("体育", store.read().channels.single().name)
             store.clear()
             assertTrue(store.read().channels.isEmpty())
         }
+    }
+
+    @Test fun restoresLegacyAtomicBackupWhenInterruptedBeforeCreatingBaseFile() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = SubscriptionStore(app)
+        store.clear()
+        File(app.filesDir, "playlist.cache.bak").writeText("42\n\n新闻,http://localhost/news")
+        val restored = store.read()
+        assertEquals(42L, restored.updatedAt)
+        assertEquals("新闻", restored.channels.single().name)
     }
 
     @Test fun communityUpdatesAndDeletionDoNotOverwriteTheOtherList() {
