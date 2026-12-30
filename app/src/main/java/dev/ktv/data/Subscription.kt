@@ -18,15 +18,33 @@ data class Subscription(
 }
 
 /** Single writer. A failed download or invalid list must not replace the last good snapshot. */
-class SubscriptionStore(private val context: Context) {
-    private val cache = AtomicFile(File(context.filesDir, "playlist.cache"))
+class SubscriptionStore(private val context: Context, private val online: Boolean = false) {
+    private val filename = if (online) "community.cache" else "playlist.cache"
+    private val cache = AtomicFile(File(context.filesDir, filename))
+
+    private fun parse(text: String, url: String) =
+        if (online) Catalog.online(text) else Playlist.parse(text, url)
+
+    fun refreshCommunity(): Subscription {
+        check(online)
+        for (address in Catalog.mirrors) {
+            try {
+                return fetch(address)
+            } catch (_: IOException) {
+                // Try the other HTTPS endpoint.
+            } catch (_: IllegalArgumentException) {
+                // A missing or incomplete feed must not erase the previous snapshot.
+            }
+        }
+        throw IOException("No valid channel list")
+    }
 
     fun read(): Subscription {
         if (!cache.baseFile.exists()) return Subscription()
         return cache.openRead().bufferedReader().use { reader ->
             val updated = reader.readLine()?.toLongOrNull() ?: throw IOException()
             val url = reader.readLine() ?: throw IOException()
-            Subscription(Playlist.parse(reader.readText(), url), url, updated)
+            Subscription(parse(reader.readText(), url), url, updated)
         }
     }
 
@@ -40,10 +58,11 @@ class SubscriptionStore(private val context: Context) {
         require(Playlist.isHttpUrl(url))
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 12_000
+            connection.connectTimeout = if (online) 4_000 else 8_000
+            connection.readTimeout = if (online) 6_000 else 12_000
+            connection.useCaches = false
             connection.setRequestProperty("Accept", "application/x-mpegURL, text/plain, */*")
-            if (connection.responseCode !in 200..299) throw IOException()
+            if (connection.responseCode != 200) throw IOException()
             val body = connection.inputStream.use { boundedText(it) }
             return replace(body, url)
         } finally {
@@ -68,7 +87,7 @@ class SubscriptionStore(private val context: Context) {
     }
 
     private fun replace(text: String, url: String): Subscription {
-        val channels = Playlist.parse(text, url)
+        val channels = parse(text, url)
         require(channels.isNotEmpty())
         val result = Subscription(channels, url, System.currentTimeMillis())
         val output = cache.startWrite()

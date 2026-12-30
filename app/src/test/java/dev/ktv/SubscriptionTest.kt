@@ -14,9 +14,7 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SubscriptionTest {
-    @Test fun invalidUpdateLeavesLastGoodCacheIntact() {
-        val store = SubscriptionStore(RuntimeEnvironment.getApplication())
-        val responses = listOf("体育,http://localhost/first.m3u8", "<html>unavailable</html>")
+    private fun respond(responses: List<String>, exercise: (String) -> Unit) {
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
             val responder = thread(isDaemon = true) {
                 responses.forEach { response ->
@@ -32,13 +30,37 @@ class SubscriptionTest {
                 }
             }
             val url = "http://127.0.0.1:${server.localPort}/list"
+            exercise(url)
+            responder.join(2000)
+        }
+    }
+
+    @Test fun invalidUpdateLeavesLastGoodCacheIntact() {
+        val store = SubscriptionStore(RuntimeEnvironment.getApplication())
+        respond(listOf("体育,http://localhost/first.m3u8", "<html>unavailable</html>")) { url ->
             val first = store.fetch(url)
             assertThrows(IllegalArgumentException::class.java) { store.fetch(url) }
             assertEquals(first.updatedAt, store.read().updatedAt)
             assertEquals("体育", store.read().channels.single().name)
             store.clear()
             assertTrue(store.read().channels.isEmpty())
-            responder.join(2000)
+        }
+    }
+
+    @Test fun communityUpdatesAndDeletionDoNotOverwriteTheOtherList() {
+        val app = RuntimeEnvironment.getApplication()
+        val personal = SubscriptionStore(app)
+        val online = SubscriptionStore(app, online = true)
+        val valid = "卫视频道,#genre#\n" + (1..3).joinToString("\n") { "频道$it,https://example.org/$it.m3u8" }
+        respond(listOf("本地,http://localhost/a", valid, "更新时间,#genre#\n推广,https://example.org/v.mp4")) { url ->
+            val original = personal.fetch(url)
+            val updated = online.fetch(url)
+            assertEquals(3, updated.channels.size)
+            assertThrows(IllegalArgumentException::class.java) { online.fetch(url) }
+            assertEquals(updated, SubscriptionStore(app, online = true).read())
+            assertEquals(original, personal.read())
+            personal.clear()
+            assertEquals(updated, online.read())
         }
     }
 }

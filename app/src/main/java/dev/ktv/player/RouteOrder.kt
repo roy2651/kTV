@@ -1,16 +1,16 @@
 package dev.ktv.player
 
-/** Bounded traversal. A broken subscription should never trigger an infinite retry loop. */
-class RouteOrder(private val count: Int, start: Int) {
+/** An explicit choice wins. Automatic selection defers recently failed routes. */
+class RouteOrder(count: Int, start: Int, cooling: Set<Int> = emptySet()) {
     init { require(count > 0) }
-    var index = start.mod(count)
-        private set
-    private var remaining = count - 1
+    private val ranked = List(count) { (start.mod(count) + it) % count }
+        .sortedBy { it in cooling }
+    private var cursor = 0
+    val index get() = ranked[cursor]
 
     fun advance(): Boolean {
-        if (remaining == 0) return false
-        remaining--
-        index = (index + 1) % count
+        if (cursor == ranked.lastIndex) return false
+        cursor++
         return true
     }
 }

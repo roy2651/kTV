@@ -3,13 +3,14 @@ package dev.ktv
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.content.Intent
+import android.content.Context
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.widget.ListView
 import android.widget.TextView
-import dev.ktv.player.PlayerActivity
+import androidx.media3.ui.PlayerView
+import dev.ktv.data.Playlist
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,24 +27,22 @@ import java.time.Duration
 @Config(sdk = [34], qualifiers = "zh-rCN-w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeTest {
-    private fun capture(activity: MainActivity, name: String) {
-        val root = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bitmap))
-        File("build/reports/$name.png").apply {
-            parentFile?.mkdirs()
-            outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        }
-    }
-
     private fun withHome(test: (MainActivity) -> Unit) {
+        // Keep tests independent of public streams. The invalid local endpoint never leaves the device.
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("viewing", Context.MODE_PRIVATE).edit().putString("mode", "PERSONAL").apply()
+        File(app.filesDir, "playlist.cache").writeText(
+            "123\n\n新闻,#genre#\n本地新闻,http://127.0.0.1:1/one.m3u8\n" +
+                "体育,#genre#\n体育频道,http://127.0.0.1:1/two.m3u8\n" +
+                "体育频道,http://127.0.0.1:1/backup.m3u8\nCCTV-5,http://127.0.0.1:1/three.m3u8"
+        )
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup().visible().windowFocusChanged(true)
         try {
             val activity = controller.get()
             val main = shadowOf(Looper.getMainLooper())
             val counter = activity.findViewById<TextView>(R.id.counter)
             val deadline = System.nanoTime() + 5_000_000_000L
-            while (counter.text.contains(activity.getString(R.string.updating)) && System.nanoTime() < deadline) {
+            while (counter.text.isEmpty() && System.nanoTime() < deadline) {
                 main.idleFor(Duration.ofMillis(20))
                 Thread.sleep(5)
             }
@@ -74,74 +73,75 @@ class HomeTest {
         }
     }
 
-    @Test fun sampleOpensInMedia3AndReleasesOnStop() {
-        val intent = Intent(RuntimeEnvironment.getApplication(), PlayerActivity::class.java)
-            .putExtra(PlayerActivity.EXTRA_SAMPLE, true)
-        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
-        try {
-            val owner = controller.get()
-            val content = owner.findViewById<android.view.ViewGroup>(android.R.id.content)
-            val surface = (content.getChildAt(0) as android.view.ViewGroup).getChildAt(0)
-                as androidx.media3.ui.PlayerView
-            assertEquals("asset:///check.mp4", surface.player?.currentMediaItem?.localConfiguration?.uri.toString())
-            controller.pause().stop()
-            assertNull(surface.player)
-        } finally {
-            controller.destroy()
-        }
+    @Test fun fixedListNeedsNoNetworkOrPersonalSubscription() {
+        val assets = RuntimeEnvironment.getApplication().assets
+        val fixed = assets.open("stations.txt").bufferedReader().use { Playlist.parse(it.readText()) }
+        assertTrue(fixed.size >= 15)
+        assertTrue(fixed.map { it.group }.distinct().size >= 6)
+        assertTrue(fixed.any { it.routes.size > 1 })
+        assertTrue(fixed.all { c -> c.routes.all { it.endsWith(".m3u8") } })
+        assets.open("check.mp4").use { assertTrue(it.read() != -1) }
     }
 
-    @Test fun noSourceLaunchOffersOfflinePlayback() = withHome { activity ->
-        activity.findViewById<View>(R.id.add_url).requestFocusFromTouch()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
-        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.setup).visibility)
-        capture(activity, "ktv-setup")
-        activity.findViewById<View>(R.id.play).performClick()
-        val launch = shadowOf(activity).nextStartedActivity
-        assertEquals(PlayerActivity::class.java.name, launch.component?.className)
-        assertTrue(launch.getBooleanExtra(PlayerActivity.EXTRA_SAMPLE, false))
-        activity.assets.open("check.mp4").use { assertTrue(it.read() != -1) }
+    private fun key(activity: MainActivity, code: Int) {
+        activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
-    @Test fun tvLaunchFocusNavigationFavoriteAndNativeIntent() {
-        val files = RuntimeEnvironment.getApplication().filesDir
-        File(files, "playlist.cache").writeText(
-            "123\n\n体育,#genre#\nCCTV-5,https://example.org/5.m3u8\n" +
-                "CCTV-5+,https://example.org/plus.m3u8\nCCTV-16,https://example.org/16.m3u8\n" +
-                "综合,#genre#\nCCTV-1,https://example.org/1.m3u8\n" +
-                "新闻,#genre#\nCCTV-13,https://example.org/13.m3u8\n纪录,#genre#\nCCTV-9,https://example.org/9.m3u8"
-        )
-        withHome { activity ->
-            val main = shadowOf(Looper.getMainLooper())
-            fun key(code: Int) {
-                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-                main.idleFor(Duration.ofMillis(150))
-            }
-            val list = activity.findViewById<ListView>(R.id.channels)
-            list.requestFocusFromTouch()
-            val title = activity.findViewById<TextView>(R.id.title)
-            main.idleFor(Duration.ofMillis(200))
-            assertTrue(list.hasFocus())
-            assertEquals("CCTV-5", title.text)
-            capture(activity, "ktv-home")
-            key(KeyEvent.KEYCODE_DPAD_DOWN)
-            assertEquals("CCTV-5+", title.text)
-            key(KeyEvent.KEYCODE_DPAD_RIGHT)
-            assertTrue(activity.findViewById<View>(R.id.play).hasFocus())
-            key(KeyEvent.KEYCODE_DPAD_RIGHT)
-            assertTrue(activity.findViewById<View>(R.id.star).hasFocus())
-            key(KeyEvent.KEYCODE_DPAD_CENTER)
-            assertTrue(activity.findViewById<View>(R.id.star).isActivated)
-            activity.findViewById<View>(R.id.stars).performClick()
-            main.idleFor(Duration.ofMillis(100))
-            assertEquals(1, list.count)
-            key(KeyEvent.KEYCODE_DPAD_CENTER)
-            val launch = shadowOf(activity).nextStartedActivity
-            assertEquals(PlayerActivity::class.java.name, launch.component?.className)
-            assertTrue(launch.getBooleanExtra(PlayerActivity.EXTRA_STARS_ONLY, false))
-            assertEquals("stream/CCTV-5+", launch.getStringExtra(PlayerActivity.EXTRA_ID))
-            assertNull(launch.data)
-        }
+    @Test fun autoPreviewDebouncesAndUsesTheSamePlayerInFullscreen() = withHome { activity ->
+        val main = shadowOf(Looper.getMainLooper())
+        val list = activity.findViewById<ListView>(R.id.channels)
+        list.requestFocusFromTouch()
+        val screen = activity.findViewById<PlayerView>(R.id.video)
+        val engine = requireNotNull(screen.player)
+        val title = activity.findViewById<TextView>(R.id.title)
+        fun address() = engine.currentMediaItem?.localConfiguration?.uri?.lastPathSegment
+        assertEquals("本地新闻", title.text)
+        assertEquals("one.m3u8", address())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("体育频道", title.text)
+        main.idleFor(Duration.ofMillis(75))
+        assertEquals("one.m3u8", address())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(180))
+        assertEquals("three.m3u8", address())
+        key(activity, KeyEvent.KEYCODE_DPAD_UP)
+        main.idleFor(Duration.ofMillis(180))
+        assertEquals("two.m3u8", address())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(100))
+        assertSame(engine, screen.player)
+        assertEquals(View.GONE, list.visibility)
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("backup.m3u8", address())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(180))
+        activity.onBackPressedDispatcher.onBackPressed()
+        main.idleFor(Duration.ofMillis(120))
+        assertSame(engine, screen.player)
+        assertEquals(View.VISIBLE, list.visibility)
+        assertEquals("CCTV-5", title.text)
+        assertEquals("three.m3u8", address())
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test fun canFavoriteWithoutLaunchingAnotherActivity() = withHome { activity ->
+        val main = shadowOf(Looper.getMainLooper())
+        val list = activity.findViewById<ListView>(R.id.channels)
+        list.requestFocusFromTouch()
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(170))
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.route).hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.star).hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(100))
+        assertTrue(activity.findViewById<View>(R.id.star).isActivated)
+        activity.findViewById<View>(R.id.stars).performClick()
+        main.idleFor(Duration.ofMillis(100))
+        assertEquals(1, list.count)
+        assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
+        assertNull(shadowOf(activity).nextStartedActivity)
     }
 }

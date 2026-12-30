@@ -1,9 +1,7 @@
 package dev.ktv
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
@@ -12,114 +10,186 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import dev.ktv.data.*
 import dev.ktv.databinding.ChannelBinding
 import dev.ktv.databinding.HomeBinding
-import dev.ktv.player.PlayerActivity
+import dev.ktv.player.LivePlayer
 import dev.ktv.ui.ChannelAdapter
-import java.util.concurrent.Executors
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private lateinit var ui: HomeBinding
+    private lateinit var sources: Sources
     private val list = ChannelAdapter()
     private val prefs by lazy { getSharedPreferences("viewing", MODE_PRIVATE) }
-    private val store by lazy { SubscriptionStore(applicationContext) }
-    private val worker = Executors.newSingleThreadExecutor()
-    private var subscription = Subscription()
-    private var busy = false
+    private var channels = emptyList<Channel>()
+    private var player: LivePlayer? = null
     private var tab = Tab.STREAMS
     private var group: String? = null
+    private var fullscreen = false
+    private var sample = false
+    private var savedId: String? = null
     private val current get() = list.items.getOrNull(list.highlighted)
+    private val playing get() = if (sample) LivePlayer.sample else current
+    private val padding by lazy { with(ui.root) { intArrayOf(paddingLeft, paddingTop, paddingRight, paddingBottom) } }
+    private val hideInfo = Runnable { ui.notice.visibility = View.GONE }
 
     private enum class Tab { STREAMS, GROUP, STARS }
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val state = savedInstanceState
         ui = HomeBinding.inflate(layoutInflater)
         setContentView(ui.root)
+        savedId = state?.getString("current") ?: prefs.getString("lastChannel", null)
+        group = state?.getString("group")
+        tab = state?.getString("tab")?.let(Tab::valueOf) ?: Tab.STREAMS
         list.stars = prefs.getStringSet("stars", emptySet()).orEmpty()
         ui.channels.adapter = list
         ui.channels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                select(position)
+                if (!fullscreen && ui.channels.hasFocus() && position != list.highlighted) select(position)
             }
         }
-        ui.channels.setOnItemClickListener { _, _, index, _ -> select(index); openCurrent() }
+        ui.channels.setOnItemClickListener { _, _, index, _ -> select(index); expand() }
         ui.channels.setOnItemLongClickListener { _, _, index, _ ->
             select(index)
             toggleFavorite()
             true
         }
-        ui.channels.setOnFocusChangeListener { _, focused ->
-            list.focused = focused
-            paintRows()
-        }
+        ui.channels.setOnFocusChangeListener { _, focused -> list.focused = focused; paintRows() }
         ui.groups.setOnClickListener { chooseGroup() }
-        ui.addUrl.setOnClickListener { urlDialog() }
-        ui.localFile.setOnClickListener { pickFile() }
-        ui.mine.setOnClickListener { showTab(Tab.STREAMS) }
-        ui.stars.setOnClickListener { showTab(Tab.STARS) }
+        ui.mine.setOnClickListener { showTab(Tab.STREAMS, current?.id) }
+        ui.stars.setOnClickListener { showTab(Tab.STARS, current?.id) }
         ui.manage.setOnClickListener { manage() }
-        ui.play.setOnClickListener { if (current == null) playSample() else openCurrent() }
+        ui.route.setOnClickListener { chooseRoute() }
         ui.star.setOnClickListener { toggleFavorite() }
-        showEmpty()
-        load({ read() }, silent = true) {
-            group = state?.getString("group")
-            val restore = state?.getString("tab")?.let(Tab::valueOf) ?: Tab.STREAMS
-            showTab(restore, state?.getString("current") ?: prefs.getString("lastChannel", null))
-            if (it.needsRefresh(System.currentTimeMillis())) refresh()
-        }
+        ui.video.setOnClickListener { if (fullscreen) player?.toggle() else expand() }
+        ui.video.isFocusable = false
+        listOf(ui.channels, ui.stage, ui.mine, ui.groups, ui.stars, ui.manage, ui.route, ui.star)
+            .forEach { it.setOnKeyListener { _, _, event -> remoteKey(event) } }
+        sources = Sources(this, { rebuild ->
+            if (rebuild) {
+                channels = sources.channels
+                showTab(tab, current?.id ?: savedId, preserveFocus = list.count > 0)
+            }
+            render()
+        }, ::notifyUser)
+        sources.open()
+        if (state?.getBoolean("full") == true) setFullscreen(true)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!fullscreen) return finish()
+                sample = false
+                setFullscreen(false)
+                moveTo(list.highlighted)
+            }
+        })
     }
 
-    private fun showEmpty() {
-        tab = Tab.STREAMS
-        list.items = emptyList()
-        list.notifyDataSetChanged()
-        ui.channels.visibility = View.GONE
-        ui.setup.visibility = View.VISIBLE
-        listOf(ui.mine, ui.groups, ui.stars, ui.manage, ui.star).forEach { it.visibility = View.GONE }
-        ui.help.setText(R.string.setup_help)
-        ui.kind.setText(R.string.offline)
-        ui.title.setText(R.string.sample_title)
-        ui.title.textSize = 42f
-        ui.poster.variant = 0
-        ui.details.setText(R.string.sample_details)
-        ui.play.setText(R.string.play_sample)
-        ui.play.nextFocusLeftId = ui.addUrl.id
-        ui.counter.setText(R.string.no_subscription)
-        ui.addUrl.requestFocus()
+    override fun onStart() {
+        super.onStart()
+        player = LivePlayer(ui.video, ::render)
+        playing?.let { player?.tune(it, immediate = true) }
+        sources.start()
     }
 
-    private fun chooseGroup() {
-        val names = subscription.channels.map { it.group }.distinct()
-        AlertDialog.Builder(this).setTitle("频道分组")
-            .setItems(names.toTypedArray()) { _, index ->
-                group = names[index]
-                showTab(Tab.GROUP)
-            }.setNegativeButton("取消", null).show()
+    override fun onStop() {
+        sources.stop()
+        ui.notice.removeCallbacks(hideInfo)
+        player?.release()
+        player = null
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        sources.close()
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("group", group)
         outState.putString("tab", tab.name)
-        outState.putString("current", current?.id)
+        outState.putString("current", current?.id ?: savedId)
+        outState.putBoolean("full", fullscreen && !sample)
         super.onSaveInstanceState(outState)
     }
 
-    override fun onDestroy() {
-        worker.shutdownNow()
-        super.onDestroy()
+    private fun setFullscreen(full: Boolean) {
+        val pad = padding
+        fullscreen = full
+        listOf(ui.header, ui.channels, ui.strip, ui.footer).forEach {
+            it.visibility = if (full) View.GONE else View.VISIBLE
+        }
+        if (full) ui.root.setPadding(0, 0, 0, 0)
+        else ui.root.setPadding(pad[0], pad[1], pad[2], pad[3])
+        ui.notice.visibility = View.GONE
+        ui.stage.isFocusableInTouchMode = full
+        ui.stage.isFocusable = full
+        if (full) {
+            ui.stage.requestFocus()
+            showInfo()
+        }
     }
 
-    // Some TV launchers enter the activity in touch mode. Move the visible selection
-    // and the detail panel together, even for the first key after returning from playback.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    private fun expand() {
+        val entry = current ?: return
+        val engine = player ?: return
+        if (engine.failed || engine.ended) return engine.toggle()
+        engine.tune(entry, immediate = true)
+        setFullscreen(true)
+    }
+
+    private fun showInfo() {
+        val entry = playing ?: return
+        val engine = player ?: return
+        ui.notice.text = if (sample) "本地测试   ·   720p / 50 fps   ·   左右声道交替"
+            else "${entry.name}   ${engine.size}    ·    线路 ${engine.index + 1}/${entry.routes.size}     ↑ ↓ 换台    ← → 切线路"
+        ui.notice.removeCallbacks(hideInfo)
+        ui.notice.visibility = View.VISIBLE
+        ui.notice.postDelayed(hideInfo, 3200)
+    }
+
+    private fun remoteKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (fullscreen) {
+            if (event.action != KeyEvent.ACTION_DOWN) return false
+            val step = when (code) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> -1
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> 1
+                else -> 0
+            }
+            when {
+                step != 0 -> if (!sample && list.count > 0) {
+                    select((list.highlighted + step).mod(list.count))
+                    showInfo()
+                }
+                code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val entry = current
+                    if (!sample && entry != null && entry.routes.size > 1) {
+                        val delta = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                        player?.let { it.tune(entry, true, it.index + delta) }
+                    }
+                    showInfo()
+                }
+                code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+                    code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (event.repeatCount == 0) player?.toggle()
+                code == KeyEvent.KEYCODE_INFO || code == KeyEvent.KEYCODE_MENU -> showInfo()
+                else -> return false
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && list.count > 0) {
             val focus = ui.root.findFocus()
             val fromList = focus == ui.channels
-            val fromActions = focus == ui.play || focus == ui.star
-            when (event.keyCode) {
+            val fromActions = focus == ui.route || focus == ui.star
+            when (code) {
+                KeyEvent.KEYCODE_MENU -> { if (event.repeatCount == 0) manage(); return true }
                 KeyEvent.KEYCODE_DPAD_DOWN -> when {
                     fromList -> { moveTo(list.highlighted + 1); return true }
                     !fromActions -> { moveTo(list.highlighted); return true }
@@ -130,16 +200,16 @@ class MainActivity : Activity() {
                     fromActions -> return ui.manage.requestFocus()
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> when (focus) {
-                    ui.channels -> return ui.play.requestFocus()
-                    ui.play -> return ui.star.requestFocus()
+                    ui.channels -> return ui.route.requestFocus()
+                    ui.route -> return ui.star.requestFocus()
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> when (focus) {
-                    ui.star -> return ui.play.requestFocus()
-                    ui.play -> { moveTo(list.highlighted); return true }
+                    ui.star -> return ui.route.requestFocus()
+                    ui.route -> { moveTo(list.highlighted); return true }
                 }
             }
         }
-        return super.dispatchKeyEvent(event)
+        return false
     }
 
     private fun moveTo(index: Int) {
@@ -152,57 +222,50 @@ class MainActivity : Activity() {
         select(index)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_MENU) {
-            if (event.repeatCount == 0) manage()
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
+    private fun chooseGroup() {
+        val names = channels.map { it.group }.distinct()
+        AlertDialog.Builder(this).setTitle("频道分组")
+            .setItems(names.toTypedArray()) { _, index ->
+                group = names[index]
+                showTab(Tab.GROUP, current?.id)
+            }.setNegativeButton("取消", null).show()
     }
 
-    private fun showTab(next: Tab, selected: String? = null) {
-        if (subscription.channels.isEmpty()) return showEmpty()
-        val channels = when (next) {
-            Tab.GROUP -> subscription.channels.filter { it.group == group }
-            Tab.STREAMS -> subscription.channels
-            Tab.STARS -> subscription.channels.filter { it.id in list.stars }
+    private fun showTab(next: Tab, selected: String? = null, preserveFocus: Boolean = false) {
+        val items = when (next) {
+            Tab.GROUP -> channels.filter { it.group == group }
+            Tab.STREAMS -> channels
+            Tab.STARS -> channels.filter { it.id in list.stars }
         }
-        if (channels.isEmpty()) {
-            if (tab == next || list.count == 0) showTab(Tab.STREAMS)
+        if (items.isEmpty()) {
             if (next == Tab.STARS) notifyUser("长按频道的确定键即可收藏")
+            if (next != Tab.STREAMS && (tab == next || list.count == 0)) showTab(Tab.STREAMS, selected)
             return
         }
-        ui.setup.visibility = View.GONE
-        listOf(ui.channels, ui.mine, ui.groups, ui.stars, ui.manage, ui.star)
-            .forEach { it.visibility = View.VISIBLE }
-        ui.play.nextFocusLeftId = ui.channels.id
-        ui.help.setText(R.string.help)
         tab = next
         ui.groups.isActivated = next == Tab.GROUP
         ui.mine.isActivated = next == Tab.STREAMS
         ui.stars.isActivated = next == Tab.STARS
-        val top = when (next) {
-            Tab.GROUP -> ui.groups
-            Tab.STREAMS -> ui.mine
-            Tab.STARS -> ui.stars
+        ui.channels.nextFocusUpId = when (next) {
+            Tab.GROUP -> ui.groups.id
+            Tab.STREAMS -> ui.mine.id
+            Tab.STARS -> ui.stars.id
         }
-        ui.channels.nextFocusUpId = top.id
-        list.items = channels
-        val saved = channels.indexOfFirst { it.id == selected }
-        val index = if (saved >= 0) saved else channels.indexOfFirst {
-            it.name.replace("-", "").replace(" ", "").equals("CCTV5", ignoreCase = true)
-        }.coerceAtLeast(0)
+        list.items = items
+        val index = items.indexOfFirst { it.id == selected }.coerceAtLeast(0)
         list.highlighted = index
         list.notifyDataSetChanged()
-        ui.channels.requestFocus()
+        if (!fullscreen && !preserveFocus) ui.channels.requestFocus()
         ui.channels.setSelection(index)
         select(index)
     }
 
     private fun select(index: Int) {
-        if (index !in list.items.indices) return
+        val entry = list.items.getOrNull(index) ?: return
+        val initial = ui.title.text.isEmpty()
         list.highlighted = index
         paintRows()
+        if (!sample) player?.tune(entry, immediate = initial)
         render()
     }
 
@@ -215,30 +278,29 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        val entry = current ?: run {
-            ui.counter.setText(if (busy) R.string.updating else R.string.no_subscription)
-            return
-        }
+        val entry = playing ?: return
+        val engine = player ?: return
         val starred = entry.id in list.stars
         ui.star.text = if (starred) "★  已收藏" else "☆  收藏"
         ui.star.isActivated = starred
         ui.title.text = entry.name
-        ui.title.textSize = if (entry.name.length > 10) 32f else 52f
         ui.poster.variant = list.highlighted
-        ui.play.isActivated = true
-        ui.kind.setText(R.string.native_playback)
-        ui.details.text = getString(R.string.channel_details, entry.group, entry.routes.size)
-        ui.play.setText(R.string.play)
-        val status = if (busy) getString(R.string.updating) else ""
-        ui.counter.text = getString(R.string.position, list.highlighted + 1, list.count, status)
+        ui.poster.visibility = if (engine.hasFrame) View.GONE else View.VISIBLE
+        ui.video.keepScreenOn = engine.hasFrame && !engine.paused
+        ui.message.text = engine.status()
+        ui.message.visibility = if (ui.message.text.isEmpty()) View.GONE else View.VISIBLE
+        ui.message.setBackgroundColor(if (engine.hasFrame) 0xcc0b101a.toInt() else 0)
+        ui.details.text = listOf(entry.group, engine.size).filter(String::isNotBlank).joinToString("   ·   ")
+        ui.route.text = getString(R.string.route_number, engine.index + 1, entry.routes.size)
+        ui.counter.text = getString(R.string.counter, list.highlighted + 1, list.count, sources.status)
     }
 
     private fun toggleFavorite() {
         val id = current?.id ?: return
         list.stars = if (id in list.stars) list.stars - id else list.stars + id
-        prefs.edit().putStringSet("stars", list.stars).apply()
+        prefs.edit { putStringSet("stars", list.stars) }
         if (tab == Tab.STARS) {
-            if (list.count == 1) showTab(Tab.STREAMS)
+            if (list.count == 1) showTab(Tab.STREAMS, id)
             else showTab(Tab.STARS, list.items.getOrNull(list.highlighted + 1)?.id)
         } else {
             list.notifyDataSetChanged()
@@ -246,31 +308,51 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openCurrent() {
+    private fun chooseRoute() {
         val entry = current ?: return
-        prefs.edit().putString("lastChannel", entry.id).apply()
-        startActivity(Intent(this, PlayerActivity::class.java)
-            .putExtra(PlayerActivity.EXTRA_ID, entry.id)
-            .putExtra(PlayerActivity.EXTRA_GROUP, group.takeIf { tab == Tab.GROUP })
-            .putExtra(PlayerActivity.EXTRA_STARS_ONLY, tab == Tab.STARS))
-    }
-
-    private fun playSample() {
-        startActivity(Intent(this, PlayerActivity::class.java)
-            .putExtra(PlayerActivity.EXTRA_SAMPLE, true))
+        val options = entry.routes.mapIndexed { i, address ->
+            "线路 ${i + 1}     ${address.toUri().host}"
+        }
+        AlertDialog.Builder(this).setTitle("${entry.name}  ·  切换线路")
+            .setSingleChoiceItems(options.toTypedArray(), player?.index ?: 0) { dialog, i ->
+                dialog.dismiss()
+                val active = current
+                if (active != null && entry.id == active.id) {
+                    val index = active.routes.indexOf(entry.routes[i])
+                    if (index >= 0) player?.tune(active, true, index)
+                }
+            }.setNegativeButton("返回", null).show()
     }
 
     private fun manage() {
-        if (busy) return notifyUser("正在读取订阅，请稍候")
         val options = mutableListOf<Pair<String, () -> Unit>>()
+        options.add("频道来源  ·  ${sources.mode.label}" to { chooseSources() })
+        if (sources.mode == Sources.Mode.ALL || sources.mode == Sources.Mode.PERSONAL && sources.personal.url.isNotBlank()) {
+            options.add("立即更新" to { sources.refresh(manual = true) })
+        }
         options.add("输入订阅网址" to { urlDialog() })
         options.add("导入本地 M3U / TXT 文件" to { pickFile() })
-        if (subscription.url.isNotBlank()) options.add("立即更新" to { refresh() })
-        options.add("播放本地测试片" to { playSample() })
-        if (subscription.channels.isNotEmpty()) options.add("删除订阅" to { confirmDelete() })
-        AlertDialog.Builder(this).setTitle("订阅管理  ·  ${subscription.channels.size} 个频道")
+        options.add("播放本地测试片" to {
+            sample = true
+            player?.tune(LivePlayer.sample, immediate = true)
+            setFullscreen(true)
+        })
+        if (sources.personal.channels.isNotEmpty()) options.add("删除个人订阅" to { confirmDelete() })
+        AlertDialog.Builder(this).setTitle("播放源  ·  ${channels.size} 个频道")
             .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }
             .setNegativeButton("返回", null).show()
+    }
+
+    private fun chooseSources() {
+        val modes = Sources.Mode.entries.filter { it != Sources.Mode.PERSONAL || sources.personal.channels.isNotEmpty() }
+        val labels = modes.map {
+            if (it == Sources.Mode.ALL) "合并固定、在线和个人清单" else it.label
+        }
+        AlertDialog.Builder(this).setTitle("频道来源")
+            .setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(sources.mode)) { dialog, i ->
+                sources.choose(modes[i])
+                dialog.dismiss()
+            }.setNegativeButton("返回", null).show()
     }
 
     private fun urlDialog() {
@@ -278,90 +360,47 @@ class MainActivity : Activity() {
             hint = "https://…"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
-            setText(subscription.url)
+            setText(sources.personal.url)
             selectAll()
         }
         val dialog = AlertDialog.Builder(this).setTitle("添加或替换订阅")
-            .setMessage("输入可信的 M3U、TXT 或 HLS 地址。导入成功后会替换当前清单。")
+            .setMessage("输入可信的 M3U、TXT 或 HLS 地址。导入成功后会替换个人清单，保留内置频道。")
             .setView(input).setNegativeButton("取消", null).setPositiveButton("导入", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val address = input.text.toString().trim()
             if (!Playlist.isHttpUrl(address)) input.error = "请输入 HTTP 或 HTTPS 网址"
             else {
                 dialog.dismiss()
-                load({ fetch(address) }) { showTab(Tab.STREAMS) }
+                sources.edit { fetch(address) }
             }
         }
     }
 
-    @Suppress("DEPRECATION")
+    private val documents = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        if (sources.personal.channels.isEmpty()) importSelection(uri)
+        else AlertDialog.Builder(this).setTitle("替换个人订阅？")
+            .setMessage("新文件解析成功后会替换原来的个人清单及其自动更新地址。")
+            .setPositiveButton("替换") { _, _ -> importSelection(uri) }
+            .setNegativeButton("取消", null).show()
+    }
+
     private fun pickFile() {
         try {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_LIST)
+            documents.launch(arrayOf("*/*"))
         } catch (_: ActivityNotFoundException) {
             notifyUser("系统没有文件选择器，请用订阅网址导入")
         }
     }
 
-    @Deprecated("Legacy document picker callback")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PICK_LIST && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            if (subscription.channels.isEmpty()) importSelection(uri)
-            else AlertDialog.Builder(this).setTitle("替换当前订阅？")
-                .setMessage("文件解析成功后将移除原来的订阅及自动更新地址。")
-                .setPositiveButton("替换") { _, _ -> importSelection(uri) }
-                .setNegativeButton("取消", null).show()
-        }
-    }
-
-    private fun importSelection(uri: Uri) = load({ importFile(uri) }) { showTab(Tab.STREAMS) }
+    private fun importSelection(uri: Uri) = sources.edit { importFile(uri) }
 
     private fun confirmDelete() {
-        AlertDialog.Builder(this).setTitle("删除订阅和本地清单？")
-            .setPositiveButton("删除") { _, _ ->
-                load({ clear() }) {
-                    list.stars = emptySet()
-                    prefs.edit().clear().apply()
-                    showTab(Tab.STREAMS)
-                }
-            }.setNegativeButton("取消", null).show()
-    }
-
-    private fun refresh() {
-        val url = subscription.url
-        load({ fetch(url) }) {
-            showTab(tab, current?.id)
-            notifyUser("已更新 ${it.channels.size} 个频道")
-        }
-    }
-
-    private fun load(
-        operation: SubscriptionStore.() -> Subscription,
-        silent: Boolean = false,
-        complete: (Subscription) -> Unit,
-    ) {
-        if (busy) return
-        busy = true
-        render()
-        worker.execute {
-            val result = runCatching { store.operation() }
-            runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                busy = false
-                result.onSuccess {
-                    subscription = it
-                    complete(it)
-                }.onFailure {
-                    if (!silent) notifyUser("订阅读取失败，请检查网络、地址或文件格式。已保留原清单。")
-                }
-                render()
-            }
-        }
+        AlertDialog.Builder(this).setTitle("删除个人订阅？")
+            .setMessage("内置清单和收藏会保留。")
+            .setPositiveButton("删除") { _, _ -> sources.edit { clear() } }
+            .setNegativeButton("取消", null).show()
     }
 
     private fun notifyUser(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-    private companion object { const val PICK_LIST = 71 }
 }

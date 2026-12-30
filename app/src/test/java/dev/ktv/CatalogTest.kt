@@ -1,0 +1,45 @@
+package dev.ktv
+
+import dev.ktv.data.Catalog
+import dev.ktv.data.Playlist
+import dev.ktv.player.RouteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class CatalogTest {
+    @Test fun dropsPromotionsAndLocalTargetsButPreservesPersonalLanRoutes() {
+        val web = Catalog.online("""
+            央视频道,#genre#
+            CCTV1,https://tv.example.org/a.m3u8
+            CCTV5+,https://tv.example.org/b.m3u8?sig=demo
+            CCTV5,http://tv.example.org/c.m3u8
+            推广,https://tv.example.org/video.mp4
+            伪频道,http://127.0.0.1:8181/private.m3u8
+            内网,http://server.local/live.m3u8
+            更新时间,#genre#
+            12:00,https://tv.example.org/other.m3u8
+        """.trimIndent())
+        assertEquals(listOf("CCTV-1", "CCTV-5+", "CCTV-5"), web.map { it.name })
+        val mine = Playlist.parse("CCTV1,http://192.168.1.1/home")
+        val fixed = Playlist.parse("CCTV-1,https://tv.example.org/a.m3u8")
+        val result = Catalog.merge(mine, fixed, web)
+        assertEquals(3, result.size)
+        assertEquals(mine.first().id, result.first().id)
+        assertEquals(listOf("http://192.168.1.1/home","https://tv.example.org/a.m3u8"),result.first().routes)
+    }
+
+    @Test fun rejectsIncompleteOrEmptyUpdates() {
+        listOf("<html>unavailable</html>", "更新时间,#genre#\n广告,http://example.org/a.mp4",
+            "卫视,#genre#\n新闻,http://example.org/a.m3u8").forEach {
+            assertThrows(IllegalArgumentException::class.java) { Catalog.online(it) }
+        }
+    }
+
+    @Test fun defersRecentFailuresWithoutSkippingFallbacksOrLooping() {
+        val order = RouteOrder(4, 2, setOf(2, 0))
+        val tried = mutableListOf(order.index)
+        while (order.advance()) tried.add(order.index)
+        assertEquals(listOf(3, 1, 2, 0), tried)
+        assertFalse(order.advance())
+    }
+}

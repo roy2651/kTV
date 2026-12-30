@@ -15,24 +15,11 @@
         <item name="android:focusable">true</item>
     </style>
     <string name="groups">频道分组</string>
-    <string name="no_subscription">尚未添加订阅</string>
-    <string name="updating">正在读取订阅…</string>
-    <string name="welcome">添加直播源</string>
-    <string name="start_hint">导入自己的频道清单。\n支持 M3U 和 TXT 格式。</string>
-    <string name="add_url">输入订阅地址</string>
-    <string name="local_file">从本地文件导入</string>
-    <string name="offline">本机自检    /    离线可用</string>
-    <string name="sample_title">画面与声音</string>
-    <string name="sample_details">720p · 50 帧 · 左右声道测试</string>
-    <string name="play_sample">▶  播放测试片</string>
-    <string name="setup_help">方向键选择　　 确定键打开</string>
-    <string name="native_playback">我的订阅    /    本机播放</string>
-    <string name="play">▶  播放</string>
-    <string name="channel_details">%1$s    ·    %2$d 条线路</string>
-    <string name="position">%1$d   /   %2$d  频道   %3$s</string>
     <string name="mine">全部频道</string>
     <string name="stars">收藏</string>
-    <string name="manage">＋  订阅管理</string>
-    <string name="help">↑ ↓  选择频道　　 确定  播放　　 →  更多操作</string>
+    <string name="manage">播放源</string>
+    <string name="help">"↑ ↓  换台      确定  全屏      →  线路与收藏"</string>
+    <string name="route_number">"线路  %1$d/%2$d"</string>
+    <string name="counter">"%1$d  /  %2$d  频道     %3$s"</string>
     <string name="brand">kTV</string>
 </resources>
