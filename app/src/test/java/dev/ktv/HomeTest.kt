@@ -489,4 +489,77 @@ class HomeTest {
         assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
         assertNull(shadowOf(activity).nextStartedActivity)
     }
+
+    @Test fun interruptedSessionCannotAutoplayAfterNavigationOrResume() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("playerActive", true).apply()
+        withHome(Bundle().apply { putBoolean("full", true) }) { activity ->
+            val video = activity.findViewById<PlayerView>(R.id.video)
+            val channels = activity.findViewById<ListView>(R.id.channels)
+            assertNull(video.player)
+            assertTrue(channels.isShown)
+            assertTrue(activity.findViewById<TextView>(R.id.message).text.contains("未正常结束"))
+            key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+            settle()
+            assertEquals(1, channels.selectedItemPosition)
+            key(activity, KeyEvent.KEYCODE_MENU)
+            settle()
+            assertTrue(activity.findViewById<View>(R.id.panel).isShown)
+            activity.onBackPressedDispatcher.onBackPressed()
+            controller.pause().resume()
+            settle()
+            assertNull(video.player)
+            assertFalse(video.keepScreenOn)
+            key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+            settle()
+            assertNotNull(video.player)
+            assertFalse(channels.isShown)
+            assertTrue(prefs.getBoolean("playerActive", false))
+        }
+        assertFalse(prefs.getBoolean("playerActive", false))
+    }
+
+    @Test fun playbackPreferencesKeepTheSamePlayerUntilTheNextForeground() = withHome { activity ->
+        val prefs = activity.getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        val video = activity.findViewById<PlayerView>(R.id.video)
+        val engine = requireNotNull(video.player)
+        fun press(vararg codes: Int) = codes.forEach { key(activity, it); settle() }
+        val ok = KeyEvent.KEYCODE_DPAD_CENTER
+        val down = KeyEvent.KEYCODE_DPAD_DOWN
+        press(KeyEvent.KEYCODE_MENU, down, ok, ok, down, ok)
+        assertSame(engine, video.player)
+        assertTrue(engine.trackSelectionParameters.forceHighestSupportedBitrate)
+        press(down, ok, down, ok)
+        assertEquals("IPTV", prefs.getString("routeMode", null))
+        press(down, ok, down, ok)
+        assertTrue(prefs.getBoolean("browseFirst", false))
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        repeat(2) { activity.onBackPressedDispatcher.onBackPressed(); settle() }
+        controller.pause().resume()
+        settle()
+        assertNull(video.player)
+        press(down)
+        assertNull(video.player)
+        press(ok)
+        assertTrue(requireNotNull(video.player).trackSelectionParameters.forceHighestSupportedBitrate)
+    }
+
+    @Test fun localSampleInBrowseModeDoesNotRestartLivePlayback() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("browseFirst", true).apply()
+        withHome { activity ->
+            val video = activity.findViewById<PlayerView>(R.id.video)
+            key(activity, KeyEvent.KEYCODE_MENU)
+            settle()
+            val options = activity.findViewById<ListView>(R.id.options)
+            val sample = (0 until options.count).first { options.getItemAtPosition(it) == "播放本地测试片" }
+            options.performItemClick(null, sample, sample.toLong())
+            settle()
+            assertEquals("asset", video.player?.currentMediaItem?.localConfiguration?.uri?.scheme)
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertNull(video.player)
+            assertFalse(prefs.getBoolean("playerActive", false))
+        }
+    }
 }

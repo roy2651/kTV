@@ -5,6 +5,8 @@ import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import dev.ktv.data.Channel
 import dev.ktv.player.LivePlayer
+import dev.ktv.player.RouteHistory
+import dev.ktv.player.Outcome
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -146,5 +148,39 @@ class LivePlayerTest {
         assertEquals(7, player.index)
         player.tune(many, immediate = true, manual = 20)
         assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+    }
+
+    @Test fun uiSizeCannotCapVideoOrOverrideRendererLimits() = withPlayer { player, engine ->
+        val parameters = engine.trackSelectionParameters as androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters
+        assertEquals(Int.MAX_VALUE, parameters.viewportWidth)
+        assertEquals(Int.MAX_VALUE, parameters.viewportHeight)
+        assertEquals(Int.MAX_VALUE, parameters.maxVideoWidth)
+        assertEquals(Int.MAX_VALUE, parameters.maxVideoHeight)
+        assertFalse(parameters.exceedRendererCapabilitiesIfNecessary)
+        assertFalse(parameters.forceHighestSupportedBitrate)
+        RouteHistory(RuntimeEnvironment.getApplication()).highBitrate = true
+        player.applyQuality()
+        assertTrue(engine.trackSelectionParameters.forceHighestSupportedBitrate)
+        assertEquals(Int.MAX_VALUE, engine.trackSelectionParameters.viewportHeight)
+    }
+
+    @Test fun scrollingAndRepeatedFrameEventsDoNotFalsifyHistory() = withPlayer { player, _ ->
+        val app = RuntimeEnvironment.getApplication()
+        player.tune(channel)
+        player.tune(LivePlayer.sample, immediate = true)
+        assertNull(RouteHistory(app).lookup(one))
+        player.tune(channel, immediate = true)
+        player.onRenderedFirstFrame()
+        val frame = RouteHistory(app).lookup(one)
+        assertEquals(Outcome.FRAME, frame?.outcome)
+        player.onRenderedFirstFrame()
+        assertEquals(frame, RouteHistory(app).lookup(one))
+        player.onPlaybackStateChanged(Player.STATE_BUFFERING)
+        player.onPlaybackStateChanged(Player.STATE_READY)
+        player.onRenderedFirstFrame()
+        assertEquals(0, RouteHistory(app).lookup(one)?.stalls)
+        player.onPlayerError(PlaybackException("network", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+        assertEquals(Outcome.INPUT, RouteHistory(app).lookup(one)?.outcome)
+        assertNull(RouteHistory(app).lookup(two))
     }
 }

@@ -15,6 +15,9 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -24,11 +27,32 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 
 /** One decoder for both preview and fullscreen. Only a rendered frame counts as a successful tune. */
 @OptIn(UnstableApi::class)
-class LivePlayer(private val view: PlayerView, private val update: () -> Unit) : Player.Listener {
+internal class LivePlayer(
+    private val view: PlayerView,
+    private val history: RouteHistory = RouteHistory(view.context),
+    private val update: () -> Unit
+) : Player.Listener {
     private val context = view.context
     private val prefs = context.getSharedPreferences("viewing", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
-    private val cooldown = mutableMapOf<String, Long>()
+    private var startedAt = 0L
+    private var firstMs = 0L
+    private var stalls = 0
+    private var stable = false
+    private val markStall = Runnable {
+        if (hasFrame && engine.playWhenReady && engine.playbackState == Player.STATE_BUFFERING &&
+            engine.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && stalls < 3) {
+            stalls++
+            stable = false
+            record(Outcome.STALL)
+        }
+    }
+    private val markStable = Runnable {
+        if (hasFrame && engine.isPlaying && !failed && !pending && !retryOnResume) {
+            stable = true
+            record(Outcome.STABLE)
+        }
+    }
     private val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(4000).setReadTimeoutMs(6000)
     private val remote = DefaultMediaSourceFactory(context).setDataSourceFactory(http)
         .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
@@ -42,10 +66,26 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         })
     private val multicast = ProgressiveMediaSource.Factory { MulticastSource(context) }
         .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
-    private val engine = ExoPlayer.Builder(context)
-        .setTrackSelector(DefaultTrackSelector(context).apply {
-            setParameters(buildUponParameters().setExceedRendererCapabilitiesIfNecessary(false))
-        })
+    // A TV's UI can be 1920×1080 even when its decoder accepts UHD video.
+    private val selector = DefaultTrackSelector(context).apply {
+        setParameters(buildUponParameters()
+            .clearViewportSizeConstraints()
+            .clearVideoSizeConstraints()
+            .setForceHighestSupportedBitrate(history.highBitrate)
+            .setExceedRendererCapabilitiesIfNecessary(false))
+    }
+    // Goldfish AVC retains the old crop rectangle after a resolution switch. Let Media3
+    // reopen this decoder on size changes, while preserving its supported track sizes.
+    private val renderers = DefaultRenderersFactory(context).setMediaCodecSelector { type, secure, tunnel ->
+        MediaCodecSelector.DEFAULT.getDecoderInfos(type, secure, tunnel).map { codec ->
+            if (codec.name != "c2.goldfish.h264.decoder" || !codec.adaptive) codec
+            else MediaCodecInfo.newInstance(codec.name, codec.mimeType, codec.codecMimeType,
+                codec.capabilities, codec.hardwareAccelerated, codec.softwareOnly, codec.vendor,
+                /* forceDisableAdaptive = */ true, codec.secure)
+        }
+    }
+    private val engine = ExoPlayer.Builder(context, renderers)
+        .setTrackSelector(selector)
         .setAudioAttributes(AudioAttributes.DEFAULT, true)
         .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
         .setLoadControl(DefaultLoadControl.Builder()
@@ -54,7 +94,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         .setUsePlatformDiagnostics(false).build()
     private var channel: Channel? = null
     private lateinit var routes: RouteOrder
-    private val timeout = Runnable { failOver() }
+    private val timeout = Runnable { failOver(Outcome.TIMEOUT) }
     private val start = Runnable { play() }
     private val attempted = mutableSetOf<String>()
     private var pending = false
@@ -76,14 +116,12 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
     }
 
     fun tune(next: Channel, immediate: Boolean = false, manual: Int? = null, startPaused: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        cooldown.entries.removeAll { it.value <= now }
         if (manual == null && channel?.id == next.id) {
             val active = next.routes.indexOf(url)
             if (active >= 0 && (!failed || channel == next)) {
                 if (channel != next) {
                     channel = next
-                    routes = RouteOrder(next.routes.size, active, cooling(next) - active)
+                    routes = history.order(next, active)
                 }
                 if (pending && immediate) play()
                 return
@@ -95,10 +133,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         channel = null
         engine.stop()
         channel = next
-        val preferred = prefs.getString("route/${next.id}", null)
-        val initial = next.routes.indexOfFirst { fingerprint(it) == preferred }.coerceAtLeast(0)
-        routes = if (manual == null) RouteOrder(next.routes.size, initial, cooling(next))
-            else RouteOrder(next.routes.size, manual)
+        routes = history.order(next, manual)
         attempted.clear()
         // A feed refresh or a new Activity must not re-open a failed codec unattended.
         blocked = manual == null && prefs.getBoolean("blocked/${next.id}", false)
@@ -115,21 +150,54 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         if (immediate) play() else handler.postDelayed(start, 160)
     }
 
-    private fun cooling(entry: Channel) = entry.routes.indices.filterTo(mutableSetOf()) {
-        entry.routes[it] in cooldown
+    fun applyQuality() {
+        selector.setParameters(selector.buildUponParameters().setForceHighestSupportedBitrate(history.highBitrate))
     }
+
+    val formatInfo: String get() {
+        if (!hasFrame) return ""
+        val format = engine.videoFormat ?: return size
+        val resolution = size
+        return buildList {
+            if (resolution.isNotEmpty()) add(resolution)
+            format.sampleMimeType?.substringAfter('/')?.let { add(it.uppercase()) }
+            if (format.frameRate > 0) add("%.1f fps".format(format.frameRate))
+            if (format.bitrate > 0) add("标称 %.1f Mbps".format(format.bitrate / 1_000_000.0))
+        }.joinToString("  ·  ")
+    }
+
+    private fun record(outcome: Outcome) {
+        if (channel != null && channel != sample) {
+            history.record(url, outcome, firstMs, if (hasFrame) engine.videoSize.height else 0, stalls)
+        }
+    }
+
+    private fun watchStability() {
+        handler.removeCallbacks(markStable)
+        if (hasFrame && !stable && engine.isPlaying && !failed && !pending && !retryOnResume) {
+            handler.postDelayed(markStable, 15_000)
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) = watchStability()
 
     private fun play() {
         handler.removeCallbacks(start)
         val entry = channel ?: return
+        handler.removeCallbacks(markStable)
+        handler.removeCallbacks(markStall)
         pending = false
         hasFrame = false
+        stable = false
+        stalls = 0
+        firstMs = 0
         val source = if (entry == sample) {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context))
         } else remote
         // Missing modules (e.g. SmoothStreaming) throw before onPlayerError can run.
         // Walk unsupported routes iteratively, even for a long imported playlist.
         while (true) {
+            startedAt = SystemClock.elapsedRealtime()
             attempted.add(url)
             val item = MediaItem.Builder().setUri(url)
             if (entry.hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -156,14 +224,14 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         handler.postDelayed(timeout, 7000)
     }
 
-    private fun failOver() {
+    private fun failOver(reason: Outcome = Outcome.INPUT) {
         handler.removeCallbacks(timeout)
         if (failed || pending || channel == null || retryOnResume) return
-        if (advanceOrStop()) play()
+        if (advanceOrStop(reason)) play()
     }
 
-    private fun advanceOrStop(): Boolean {
-        cooldown[url] = SystemClock.elapsedRealtime() + 120_000
+    private fun advanceOrStop(reason: Outcome = Outcome.INPUT): Boolean {
+        record(reason)
         while (attempted.size < MAX_ATTEMPTS && routes.advance()) {
             if (url !in attempted) return true
         }
@@ -195,6 +263,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         }
         if (!sourceFailure) {
             blocked = true
+            record(Outcome.OUTPUT)
             prefs.edit { putBoolean("blocked/${entry.id}", true) }
             return stopFailed()
         }
@@ -213,7 +282,10 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (failed || pending || channel == null) return
-        if (!playWhenReady) handler.removeCallbacks(timeout)
+        if (!playWhenReady) {
+            handler.removeCallbacks(timeout)
+            handler.removeCallbacks(markStall)
+        }
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && !playWhenReady) {
             suspendPlayback()
         }
@@ -224,15 +296,23 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         if (failed || pending || channel == null || retryOnResume) return
         if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             handler.removeCallbacks(timeout)
+            handler.removeCallbacks(markStall)
         } else if (!hasFrame || engine.playbackState == Player.STATE_BUFFERING) watch()
         update()
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (failed || pending || channel == null) return
+        handler.removeCallbacks(markStall)
         when (playbackState) {
             Player.STATE_IDLE -> Unit
-            Player.STATE_BUFFERING -> if (engine.playWhenReady) watch()
+            Player.STATE_BUFFERING -> if (engine.playWhenReady) {
+                if (hasFrame && stalls < 3 && engine.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    // Ignore short transitions while switching adaptive tracks.
+                    handler.postDelayed(markStall, 1000)
+                }
+                watch()
+            }
             Player.STATE_READY -> if (hasFrame) handler.removeCallbacks(timeout)
             Player.STATE_ENDED -> {
                 handler.removeCallbacks(timeout)
@@ -247,8 +327,11 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         val entry = channel ?: return
         if (failed || pending || retryOnResume) return
         if (engine.playbackState == Player.STATE_READY) handler.removeCallbacks(timeout)
+        if (hasFrame) return
         hasFrame = true
-        cooldown.remove(url)
+        firstMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
+        record(Outcome.FRAME)
+        watchStability()
         if (prefs.contains("blocked/${entry.id}")) prefs.edit { remove("blocked/${entry.id}") }
         if (entry != sample) {
             prefs.edit {
@@ -259,7 +342,13 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         update()
     }
 
-    override fun onVideoSizeChanged(videoSize: VideoSize) = update()
+    override fun onVideoSizeChanged(videoSize: VideoSize) {
+        if (channel != null && hasFrame && stable && engine.isPlaying && videoSize.height > 0 &&
+            history.lookup(url)?.height != videoSize.height) {
+            record(Outcome.STABLE)
+        }
+        update()
+    }
 
     fun status(): String = when {
         blocked -> "播放异常，已停止  ·  确定重试或换台"

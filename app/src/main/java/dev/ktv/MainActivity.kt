@@ -20,6 +20,8 @@ import dev.ktv.databinding.ChannelBinding
 import dev.ktv.databinding.ExitPromptBinding
 import dev.ktv.databinding.HomeBinding
 import dev.ktv.player.LivePlayer
+import dev.ktv.player.RouteHistory
+import dev.ktv.ui.PlaybackPanel
 import dev.ktv.ui.ChannelAdapter
 import dev.ktv.ui.GroupAdapter
 import dev.ktv.ui.SidePanel
@@ -30,6 +32,11 @@ class MainActivity : ComponentActivity() {
     private var previousFocus: View? = null
     private lateinit var sources: Sources
     private lateinit var menu: SidePanel
+    private lateinit var playbackPanel: PlaybackPanel
+    private val history by lazy { RouteHistory(this) }
+    private var foreground = false
+    private var waiting = false
+    private var interrupted = false
     private val list = ChannelAdapter()
     private val prefs by lazy { getSharedPreferences("viewing", MODE_PRIVATE) }
     private var channels = emptyList<Channel>()
@@ -75,7 +82,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.core.view.ViewCompat.setAccessibilityPaneTitle(exit.root, getString(R.string.exit_question))
-        menu = SidePanel(ui, ::returnToChannels)
+        menu = SidePanel(ui) {
+            returnToChannels()
+            render()
+        }
+        playbackPanel = PlaybackPanel(this, menu, history, { player }, ::manage)
+        interrupted = prefs.getBoolean("playerActive", false)
+        waiting = interrupted || prefs.getBoolean("browseFirst", false) || state?.getBoolean("waiting") == true
         savedId = (state?.getString("current") ?: prefs.getString("lastChannel", null))
             ?.let(Catalog::canonicalId)
         pausedId = state?.getString("paused")
@@ -134,7 +147,7 @@ class MainActivity : ComponentActivity() {
             handleDocument()
         }, ::notifyUser)
         sources.open()
-        if (state?.getBoolean("full") == true) setFullscreen(true)
+        if (!waiting && state?.getBoolean("full") == true) setFullscreen(true)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (exit.root.isVisible) return dismissExit()
@@ -170,8 +183,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (isFinishing) return
-        player = LivePlayer(ui.video, ::render)
+        foreground = true
         playing?.let { tuneSelected(it, immediate = true) }
+        render()
         if (exit.root.isVisible) exit.continueWatching.requestFocusFromTouch()
         sources.start()
         handleDocument()
@@ -183,7 +197,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun releasePlayback() {
+        foreground = false
+        if (playbackPanel.testing) menu.close()
         sources.stop()
+        stopPlayer()
+        if (prefs.getBoolean("browseFirst", false)) {
+            waiting = true
+            if (fullscreen) leaveFullscreen()
+        }
+    }
+
+    private fun startPlayer(): LivePlayer {
+        player?.let { return it }
+        // Clear only after a clean release. Process death or power loss can also leave this set.
+        prefs.edit { putBoolean("playerActive", true) }
+        return LivePlayer(ui.video, history, ::render).also { player = it }
+    }
+
+    private fun stopPlayer() {
         ui.notice.removeCallbacks(hideInfo)
         ui.notice.visibility = View.GONE
         ui.video.keepScreenOn = false
@@ -191,6 +222,7 @@ class MainActivity : ComponentActivity() {
         pausedId = playing?.id?.takeIf { active.paused }
         player = null
         active.release()
+        if (!interrupted) prefs.edit { remove("playerActive") }
     }
 
     override fun onDestroy() {
@@ -203,6 +235,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("current", current?.id ?: savedId)
         outState.putString("paused", if (player?.paused == true) playing?.id else pausedId)
         outState.putString("pendingDocument", pendingDocument?.toString())
+        outState.putBoolean("waiting", waiting)
         outState.putBoolean("full", fullscreen && !sample)
         super.onSaveInstanceState(outState)
     }
@@ -226,6 +259,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun leaveFullscreen() {
+        if (sample && waiting) stopPlayer()
         sample = false
         setFullscreen(false)
         moveTo(list.highlighted)
@@ -235,6 +269,15 @@ class MainActivity : ComponentActivity() {
         menu.close()
         if (browsing != null) cancelBrowse()
         val entry = current ?: return
+        if (!foreground) return
+        if (waiting) {
+            waiting = false
+            interrupted = false
+            pausedId = null
+            startPlayer().tune(entry, immediate = true)
+            if (player?.failed == false) setFullscreen(true)
+            return
+        }
         val engine = player ?: return
         if (engine.failed || engine.ended || engine.paused) return engine.toggle()
         engine.tune(entry, immediate = true)
@@ -245,7 +288,7 @@ class MainActivity : ComponentActivity() {
         val entry = playing ?: return
         val engine = player ?: return
         ui.notice.text = if (sample) "本地测试   ·   720p / 50 fps   ·   左右声道交替"
-            else "${entry.name}   ${engine.size}    ·    线路 ${engine.index + 1}/${entry.routes.size}     ↑ ↓ 换台    ← 频道    → 换线"
+            else "${entry.name}   ${engine.formatInfo}    ·    线路 ${engine.index + 1}/${entry.routes.size}\n↑ ↓ 换台    ← 频道    → 换线"
     }
 
     private fun showInfo() {
@@ -504,7 +547,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tuneSelected(entry: Channel, immediate: Boolean) {
-        val active = player ?: return
+        if (!foreground || (waiting && !sample)) return
+        val active = startPlayer()
         active.tune(entry, immediate = immediate, startPaused = pausedId == entry.id)
         pausedId = null
     }
@@ -520,22 +564,28 @@ class MainActivity : ComponentActivity() {
 
     private fun render() {
         val entry = playing ?: return
-        val engine = player ?: return
+        val engine = player
+        playbackPanel.updateFormat()
         if (fullscreen && ui.notice.isVisible) updateInfoText()
         val starred = entry.id in list.stars
         ui.star.text = if (starred) "★  已收藏" else "☆  收藏"
         ui.star.isActivated = starred
         ui.title.text = entry.name
         ui.poster.variant = list.highlighted
-        ui.poster.visibility = if (engine.hasFrame) View.GONE else View.VISIBLE
-        ui.video.keepScreenOn = engine.hasFrame && !engine.paused
-        ui.message.text = engine.status()
+        ui.poster.isVisible = engine?.hasFrame != true
+        ui.video.keepScreenOn = engine?.hasFrame == true && !engine.paused
+        ui.message.text = engine?.status() ?: when {
+            interrupted -> "上次播放未正常结束\n已暂停自动播放  ·  确定播放"
+            waiting -> "正在浏览频道  ·  确定播放"
+            else -> ""
+        }
         ui.message.visibility = if (ui.message.text.isEmpty()) View.GONE else View.VISIBLE
-        ui.message.setBackgroundColor(if (engine.hasFrame) 0xcc0b101a.toInt() else 0)
-        val onLan = entry.routes.getOrNull(engine.index)?.let(Playlist::isMulticast) == true
+        ui.message.setBackgroundColor(if (engine?.hasFrame == true) 0xcc0b101a.toInt() else 0)
+        val index = engine?.index ?: history.order(entry).index
+        val onLan = entry.routes.getOrNull(index)?.let(Playlist::isMulticast) == true
         val origin = if (onLan) "IPTV 组播" else entry.group
-        ui.details.text = listOf(origin, engine.size).filter(String::isNotBlank).joinToString("   ·   ")
-        ui.route.text = getString(R.string.route_number, engine.index + 1, entry.routes.size)
+        ui.details.text = listOf(origin, engine?.size.orEmpty()).filter(String::isNotBlank).joinToString("   ·   ")
+        ui.route.text = getString(R.string.route_number, index + 1, entry.routes.size)
         ui.counter.text = getString(R.string.counter, list.highlighted + 1, list.count, sources.status)
     }
 
@@ -560,15 +610,21 @@ class MainActivity : ComponentActivity() {
         if (browsing != null) cancelBrowse()
         val entry = current ?: return
         val options = entry.routes.mapIndexed { i, address ->
-            val host = if (Playlist.isMulticast(address)) "IPTV 组播" else address.toUri().host
-            "线路 ${i + 1}     $host"
+            val host = if (Playlist.isMulticast(address)) "IPTV" else address.toUri().host.orEmpty()
+            val result = history.lookup(address)?.describe() ?: "未测试"
+            "${i + 1}   $result   $host"
         }
-        menu.show("${entry.name}  ·  切换线路", options, player?.index ?: 0) { i ->
+        menu.show("${entry.name}  ·  ${history.mode.label}", options, player?.index ?: history.order(entry).index) { i ->
             menu.close()
             val active = current
             if (active != null && entry.id == active.id) {
                 val index = active.routes.indexOf(entry.routes[i])
-                if (index >= 0) player?.tune(active, true, index)
+                if (foreground && index >= 0) {
+                    waiting = false
+                    interrupted = false
+                    pausedId = null
+                    startPlayer().tune(active, true, index)
+                }
             }
         }
     }
@@ -578,15 +634,26 @@ class MainActivity : ComponentActivity() {
         if (browsing != null) cancelBrowse()
         val options = mutableListOf<Pair<String, () -> Unit>>()
         options.add("频道来源  ·  ${sources.mode.label}" to ::chooseSources)
+        options.add("播放设置  ·  画质、选线与启动" to { playbackPanel.settings() })
+        if (sources.homeNetwork.isNotEmpty()) {
+            options.add("家庭 IPTV 检测" to {
+                playbackPanel.diagnose(sources.homeNetwork) {
+                    waiting = true
+                    stopPlayer()
+                    render()
+                }
+            })
+        }
         if (sources.mode == Sources.Mode.ALL || sources.mode == Sources.Mode.PERSONAL && sources.personal.url.isNotBlank()) {
             options.add("立即更新" to { menu.close(); sources.refresh(manual = true) })
         }
         options.add("输入订阅网址" to ::editAddress)
         options.add("导入本地 M3U / TXT 文件" to { menu.close(); pickFile() })
-        options.add("播放本地测试片" to {
+        options.add("播放本地测试片" to playSample@{
             menu.close()
+            if (!foreground) return@playSample
             sample = true
-            player?.tune(LivePlayer.sample, immediate = true)
+            startPlayer().tune(LivePlayer.sample, immediate = true)
             setFullscreen(true)
         })
         if (sources.personal.channels.isNotEmpty()) options.add("删除个人订阅" to ::confirmDelete)
@@ -630,7 +697,7 @@ class MainActivity : ComponentActivity() {
     private fun handleDocument() {
         val uri = pendingDocument ?: return
         // After process recreation the picker can return before the previous subscription is read.
-        if (!sources.loaded || player == null || isFinishing || exit.root.isVisible) return
+        if (!sources.loaded || !foreground || isFinishing || exit.root.isVisible) return
         pendingDocument = null
         if (sources.personal.channels.isEmpty()) importSelection(uri)
         else menu.show("替换个人订阅？新文件解析成功后会替换原清单及自动更新地址。", listOf("取消", "替换")) { i ->
@@ -657,6 +724,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun notifyUser(text: String) {
-        if (player != null && !isFinishing) Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        if (foreground && !isFinishing) Toast.makeText(this, text, Toast.LENGTH_LONG).show()
     }
 }

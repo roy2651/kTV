@@ -15,6 +15,7 @@ class SidePanel(private val home: HomeBinding, private val onClose: () -> Unit) 
     private val options = panel.options
     private val context = home.root.context
     private var parentMenu: (() -> Unit)? = null
+    private var leave: (() -> Unit)? = null
     val visible get() = panel.root.isVisible
 
     init {
@@ -45,11 +46,17 @@ class SidePanel(private val home: HomeBinding, private val onClose: () -> Unit) 
         }
     }
 
+    fun updateTitle(text: String) {
+        panel.heading.text = text
+    }
+
     fun show(
         title: String, labels: List<String>, selected: Int = 0,
         back: (() -> Unit)? = null, address: String? = null,
-        choose: (Int) -> Unit
+        onLeave: (() -> Unit)? = null, choose: (Int) -> Unit
     ) {
+        leave?.invoke()
+        leave = onLeave
         if (!visible) {
             home.browser.visibility = View.INVISIBLE
             home.help.setText(R.string.panel_help)
@@ -77,6 +84,8 @@ class SidePanel(private val home: HomeBinding, private val onClose: () -> Unit) 
 
     fun close() {
         if (!visible) return
+        leave?.invoke()
+        leave = null
         parentMenu = null
         options.onItemClickListener = null
         hideKeyboard()

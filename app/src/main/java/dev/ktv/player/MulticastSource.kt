@@ -56,7 +56,7 @@ internal class TransportPayload {
 
 /** One group per open stream. Never forward packets or alter the device's default network. */
 @OptIn(UnstableApi::class)
-internal class MulticastSource(context: Context) : BaseDataSource(true) {
+internal class MulticastSource(context: Context, private val deadlineMs: Long = Long.MAX_VALUE) : BaseDataSource(true) {
     private val app = context.applicationContext
     private val buffer = ByteArray(65_535)
     private val packet = DatagramPacket(buffer, buffer.size)
@@ -110,7 +110,7 @@ internal class MulticastSource(context: Context) : BaseDataSource(true) {
         if (length == 0) return 0
         val receiver = socket ?: throw IOException("Multicast closed")
         if (cursor == limit) {
-            val deadline = SystemClock.elapsedRealtime() + 3000
+            val deadline = minOf(deadlineMs, SystemClock.elapsedRealtime() + 3000)
             while (true) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
                 if (SystemClock.elapsedRealtime() >= deadline) throw SocketTimeoutException("No IPTV transport stream")
