@@ -1,0 +1,19 @@
+app/src/test/java/dev/ktv/PhoneServerTest.kt
+  s_5ffcb8897f62ca::t_758df5fad3fc35 12,14-15,48-50,61-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "85f649f0ebdedacdb617350cbbdd2d803af990e9",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
