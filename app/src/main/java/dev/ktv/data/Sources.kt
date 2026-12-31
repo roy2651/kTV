@@ -8,15 +8,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 
 /** User edits are ordered across Activity recreation. Automatic refreshes have separate, bounded I/O. */
-class Sources(context: Context, private val changed: (Boolean) -> Unit, private val report: (String) -> Unit) {
+class Sources(context: Context, private val changed: (Boolean) -> Unit, private val report: (String) -> Unit,
+              private val clock: () -> Long = System::currentTimeMillis) {
     enum class Mode(val label: String) { ALL("合并播放源"), FIXED("仅固定清单"), PERSONAL("仅我的订阅") }
 
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("viewing", Context.MODE_PRIVATE)
     private val stores = List(LIMIT) { SubscriptionStore(app, slot = it) }
-    private val web = SubscriptionStore(app, online = true)
+    private val web = List(2) { SubscriptionStore(app, online = true, slot = it) }
     private val handler = Handler(Looper.getMainLooper())
     private val timer = Runnable { refresh() }
+    private val retryAfter = mutableMapOf<Int, Long>()
+    private fun retryKey(provider: Int) = -1 - provider
     private var active = false
     private var closed = false
     var loaded = false
@@ -26,8 +29,43 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     var logoNames: Set<String> = emptySet()
         private set
     val homeNetwork get() = if (mode == Mode.PERSONAL) emptyList() else telecom
-    private var community = Subscription()
-    private var fetching = false
+    private val community = Array(2) { Subscription() }
+    private val fetching = mutableMapOf<Int, FutureTask<Unit>>()
+    private val failures = mutableSetOf<Int>()
+    val providers = listOf("vbskycn", "iptv-org")
+    val hours get() = prefs.getInt("updateHours", 6).takeIf { it in HOURS } ?: 6
+    private val interval get() = hours * 3_600_000L
+    val busy get() = editing != null
+    fun providerEnabled(i: Int) = prefs.getBoolean("provider$i", true)
+    fun providerState(i: Int): String {
+        val item = community[i]
+        val state = when {
+            !providerEnabled(i) -> "停用"
+            mode != Mode.ALL -> "暂停"
+            i in fetching -> "更新中"
+            i in failures -> if (item.channels.isEmpty()) "暂不可用" else "沿用缓存"
+            item.channels.isEmpty() -> "暂无数据"
+            else -> "启用"
+        }
+        val time = if (item.updatedAt > 0L) java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.CHINA)
+            .format(java.util.Date(item.updatedAt)) else ""
+        return "${providers[i]}  ·  $state  ·  ${item.channels.size} 台  $time".trimEnd()
+    }
+
+    fun setProvider(i: Int, value: Boolean) {
+        require(i in web.indices)
+        prefs.edit { putBoolean("provider$i", value) }
+        if (!value) fetching.remove(i)?.cancel(true)
+        changed(mode == Mode.ALL)
+        if (value && active && mode == Mode.ALL) loadPublic(i)
+        schedule()
+    }
+
+    fun setInterval(value: Int) {
+        require(value in HOURS)
+        prefs.edit { putInt("updateHours", value) }
+        if (active) refresh()
+    }
     private val entries = sortedMapOf<Int, Subscription>()
     private val updates = mutableMapOf<Int, FutureTask<Unit>>()
     private val errors = mutableMapOf<Int, String>()
@@ -37,7 +75,8 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     fun enabled(slot: Int) = !prefs.getBoolean("disabledFeed/$slot", false)
     private val selected get() = entries.filterKeys(::enabled).values
     val hasPersonal get() = entries.keys.any(::enabled)
-    val canUpdate get() = mode == Mode.ALL || mode == Mode.PERSONAL && selected.any { it.url.isNotEmpty() }
+    val canUpdate get() = mode == Mode.ALL && web.indices.any(::providerEnabled) ||
+        mode != Mode.FIXED && selected.any { it.url.isNotEmpty() }
     fun state(slot: Int) = when {
         editing == slot || slot in updates -> "更新中"
         !enabled(slot) -> "停用"
@@ -46,9 +85,9 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
 
     var mode = Mode.entries.find { it.name == prefs.getString("mode", "") } ?: Mode.ALL
         private set
-    private var onlineStatus = ""
+    private val publicChannels get() = web.indices.filter(::providerEnabled).flatMap { community[it].channels }
     val channels get() = when (mode) {
-        Mode.ALL -> Catalog.home(selected.flatMap { it.channels }, fixed, community.channels, telecom)
+        Mode.ALL -> Catalog.home(selected.flatMap { it.channels }, fixed, publicChannels, telecom)
         Mode.FIXED -> Catalog.home(emptyList(), fixed, telecom)
         Mode.PERSONAL -> Catalog.merge(selected.flatMap { it.channels })
     }
@@ -57,8 +96,10 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         editing != null || updates.isNotEmpty() -> "正在更新订阅…"
         mode != Mode.FIXED && errors.keys.any(::enabled) -> "部分订阅沿用缓存"
         mode != Mode.ALL -> mode.label
-        fetching -> "更新中"
-        else -> onlineStatus
+        fetching.isNotEmpty() -> "更新中"
+        web.indices.none(::providerEnabled) -> "在线目录已停用"
+        failures.any(::providerEnabled) -> "部分目录未更新"
+        else -> "在线清单已缓存"
     }
 
     fun open() {
@@ -68,14 +109,14 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
                 Playlist.parse(it.readText(), multicast = true)
             }
             val cached = stores.map { store -> runCatching { store.read() }.getOrDefault(Subscription()) }
-            val last = runCatching { web.read() }.getOrDefault(Subscription())
+            val last = web.map { store -> runCatching { store.read() }.getOrDefault(Subscription()) }
             handler.post {
                 if (closed) return@post
                 fixed = bundled
                 telecom = local
                 logoNames = (bundled + local).mapTo(mutableSetOf()) { it.id.removePrefix("stream/") }
                 cached.forEachIndexed { slot, sub -> if (sub.channels.isNotEmpty()) entries[slot] = sub }
-                community = last
+                last.forEachIndexed { i, item -> community[i] = item }
                 if (mode == Mode.PERSONAL && !hasPersonal) mode = Mode.FIXED
                 loaded = true
                 changed(true)
@@ -93,6 +134,12 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         active = false
         handler.removeCallbacks(timer)
         updates.keys.toList().forEach(::cancel)
+        cancelPublic()
+    }
+
+    private fun cancelPublic() {
+        fetching.values.forEach { it.cancel(true) }
+        fetching.clear()
     }
 
     fun close() {
@@ -105,6 +152,7 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         if (!loaded || next == Mode.PERSONAL && !hasPersonal) return
         mode = next
         prefs.edit { putString("mode", next.name) }
+        if (next != Mode.ALL) cancelPublic()
         if (next == Mode.FIXED) updates.keys.toList().forEach(::cancel)
         changed(true)
         if (active) refresh()
@@ -117,36 +165,78 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         if (mode == Mode.PERSONAL && !hasPersonal) return choose(Mode.FIXED)
         if (enabled && mode == Mode.FIXED) return choose(Mode.PERSONAL)
         changed(mode != Mode.FIXED)
-        if (enabled && active && entries[slot]?.needsRefresh(System.currentTimeMillis()) == true) update(slot)
+        schedule()
+        if (enabled && active && entries[slot]?.needsRefresh(clock(), interval) == true) update(slot)
+    }
+
+    fun settingsChanged() {
+        for (i in web.indices) if (!providerEnabled(i)) fetching.remove(i)?.cancel(true)
+        changed(true)
+        if (active) refresh()
+    }
+
+    // Wake at the earliest deadline, including a deadline carried over from a previous session.
+    private fun schedule() {
+        handler.removeCallbacks(timer)
+        if (!active || !loaded || mode == Mode.FIXED) return
+        val now = clock()
+        var delay = interval
+        fun consider(key: Int, sub: Subscription) {
+            val due = if (sub.updatedAt > now) now else sub.updatedAt + interval
+            val retry = retryAfter[key]?.takeIf { it - now in 1..RETRY } ?: 0L
+            delay = minOf(delay, (maxOf(retry, due) - now).coerceAtLeast(1000L))
+        }
+        for ((slot, sub) in entries) {
+            if (enabled(slot) && sub.url.isNotEmpty() && slot !in updates && editing != slot) consider(slot, sub)
+        }
+        if (mode == Mode.ALL) for (i in web.indices) {
+            if (providerEnabled(i) && i !in fetching) consider(retryKey(i), community[i])
+        }
+        handler.postDelayed(timer, delay)
     }
 
     fun refresh(manual: Boolean = false) {
         if (!active || !loaded) return
-        handler.removeCallbacks(timer)
-        handler.postDelayed(timer, 6 * 60 * 60 * 1000L)
+        val now = clock()
+        fun ready(key: Int) = ((retryAfter[key] ?: 0L) - now) !in 1..RETRY
         if (mode != Mode.FIXED) {
             for ((slot, sub) in entries) {
-                if (manual || sub.needsRefresh(System.currentTimeMillis())) update(slot, manual)
+                if (manual || ready(slot) && sub.needsRefresh(now, interval)) update(slot, manual)
             }
         }
-        if (mode != Mode.ALL || fetching) return
-        fetching = true
-        val previous = community
-        changed(false)
-        onlineIo.execute {
-            val result = runCatching { web.refreshCommunity(previous) }
+        if (mode == Mode.ALL) {
+            for (i in web.indices) {
+                val old = community[i]
+                if (manual || ready(retryKey(i)) && (old.channels.isEmpty() || old.needsRefresh(now, interval)))
+                    loadPublic(i)
+            }
+        }
+        schedule()
+    }
+
+    private fun loadPublic(i: Int) {
+        if (!providerEnabled(i) || i in fetching) return
+        val previous = community[i]
+        lateinit var task: FutureTask<Unit>
+        task = FutureTask {
+            val result = runCatching { web[i].refreshCommunity(previous) { !task.isCancelled } }
             handler.post {
-                if (closed) return@post
-                fetching = false
+                if (closed || fetching[i] !== task) return@post
+                fetching.remove(i)
+                if (result.isSuccess) retryAfter.remove(retryKey(i))
+                else retryAfter[retryKey(i)] = clock() + RETRY
                 result.onSuccess {
-                    community = it
-                    onlineStatus = "在线清单已更新"
-                }.onFailure {
-                    onlineStatus = if (community.channels.isEmpty()) "在线更新失败" else "使用上次缓存"
-                }
-                changed(mode == Mode.ALL && result.isSuccess && previous.channels != community.channels)
+                    community[i] = it
+                    failures.remove(i)
+                }.onFailure { failures.add(i) }
+                schedule()
+                changed(mode == Mode.ALL && result.isSuccess && previous.channels != community[i].channels)
             }
+            Unit
         }
+        fetching[i] = task
+        changed(false)
+        refreshIo.execute(task)
     }
 
     private fun cancel(slot: Int) {
@@ -166,6 +256,8 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
             handler.post {
                 if (closed || updates[slot] !== task) return@post
                 updates.remove(slot)
+                if (result.isSuccess) retryAfter.remove(slot)
+                else retryAfter[slot] = clock() + RETRY
                 result.onSuccess {
                     entries[slot] = it
                     errors.remove(slot)
@@ -175,6 +267,7 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
                     errors[slot] = warning
                     if (manual) report("订阅 ${slot + 1} $warning，已保留原清单")
                 }
+                schedule()
                 changed(mode != Mode.FIXED && result.isSuccess && entries[slot]?.channels != previous.channels)
             }
             Unit
@@ -184,8 +277,9 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         refreshIo.execute(task)
     }
 
-    fun edit(slot: Int, action: SubscriptionStore.() -> Subscription) {
+    fun edit(slot: Int, completed: (Boolean) -> Unit = {}, action: SubscriptionStore.() -> Subscription) {
         if (!loaded || slot !in stores.indices || editing != null) {
+            completed(false)
             report("正在读取订阅，请稍候")
             return
         }
@@ -199,8 +293,10 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
             handler.post {
                 if (closed) return@post
                 editing = null
+                completed(result.isSuccess)
                 result.onSuccess {
                     errors.remove(slot)
+                    retryAfter.remove(slot)
                     val deleted = it.channels.isEmpty()
                     if (deleted) entries.remove(slot) else entries[slot] = it
                     when {
@@ -208,8 +304,10 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
                         !deleted && startingMode == Mode.FIXED && mode == Mode.FIXED -> choose(Mode.PERSONAL)
                         else -> changed(mode != Mode.FIXED)
                     }
+                    schedule()
                     report(if (deleted) "已删除订阅 ${slot + 1}" else "订阅 ${slot + 1} 已保存，共 ${it.channels.size} 个频道")
                 }.onFailure {
+                    schedule()
                     report("订阅读取失败，已保留原清单")
                     changed(false)
                 }
@@ -218,9 +316,10 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     }
 
     companion object {
+        private const val RETRY = 15 * 60_000L
         const val LIMIT = 6
         private val personalIo = Executors.newSingleThreadExecutor()
-        private val onlineIo = Executors.newSingleThreadExecutor()
+        val HOURS = listOf(1, 3, 6, 12, 24)
         private val refreshIo = Executors.newFixedThreadPool(2)
     }
 }

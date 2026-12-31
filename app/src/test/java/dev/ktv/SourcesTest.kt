@@ -130,4 +130,52 @@ class SourcesTest {
             assertEquals(Sources.LIMIT - 1, s.channels.size)
         }
     }
+
+    @Test fun separateCachesSwitchIndependentlyAndPersistIntervals() {
+        File(app.filesDir, "community.cache").writeText("1\nhttps://example.org/one\n卫视,#genre#\n" +
+            (1..3).joinToString("\n") { "甲$it,https://example.org/$it.m3u8" })
+        File(app.filesDir, "directory.cache").writeText("2\nhttps://example.org/two\n" +
+            (1..3).joinToString("\n") { "乙$it,https://example.org/b$it.m3u8" })
+        withSources(Sources.Mode.ALL) { s ->
+            assertEquals(3, s.channels.count { it.name.startsWith("甲") })
+            s.setProvider(0, false)
+            assertEquals(0, s.channels.count { it.name.startsWith("甲") })
+            assertEquals(3, s.channels.count { it.name.startsWith("乙") })
+            s.setInterval(1)
+            assertThrows(IllegalArgumentException::class.java) { s.setInterval(0) }
+            s.choose(Sources.Mode.FIXED)
+            assertFalse(s.channels.any { it.name.startsWith("乙") })
+        }
+        withSources(Sources.Mode.ALL) { s ->
+            assertEquals(1, s.hours)
+            assertFalse(s.providerEnabled(0))
+            assertTrue(s.providerEnabled(1))
+            assertTrue(Subscription(url="https://example.org").needsRefresh(3_600_000L, s.hours * 3_600_000L))
+        }
+    }
+
+    @Test fun resumeUsesRemainingTimeAndStopCancelsPendingTimer() {
+        var now = 3600000L
+        app.getSharedPreferences("viewing", Context.MODE_PRIVATE).edit()
+            .putString("mode", "PERSONAL").putInt("updateHours", 1).apply()
+        File(app.filesDir, "playlist.cache").writeText("10000\nhttp://127.0.0.1:1/list\n台一,http://localhost/a")
+        var starts = 0
+        val sources = Sources(app, { if (!it) starts++ }, {}, { now })
+        val main = shadowOf(Looper.getMainLooper())
+        try {
+            sources.open()
+            await { sources.loaded }
+            sources.start()
+            sources.stop()
+            now += 5000
+            main.idleFor(java.time.Duration.ofSeconds(10))
+            assertEquals(0, starts)
+            sources.start()
+            main.idleFor(java.time.Duration.ofSeconds(4))
+            assertEquals(0, starts)
+            now += 5000
+            main.idleFor(java.time.Duration.ofSeconds(1))
+            assertEquals(1, starts)
+        } finally { sources.close() }
+    }
 }

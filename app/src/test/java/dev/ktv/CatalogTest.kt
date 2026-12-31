@@ -61,4 +61,24 @@ class CatalogTest {
         assertEquals(listOf(3, 1, 2, 0), tried)
         assertFalse(order.advance())
     }
+
+    @Test fun commonAliasesMergeButEditionsRemainDistinct() {
+        for (name in listOf("CCTV５＋", "CCTV5＋", "央视05体育赛事", "CCTV-5PLUS高清", "中央5+ 体育赛事"))
+            assertEquals("CCTV-5+", Catalog.key(name))
+        assertEquals("CCTV-5", Catalog.key("CCTV-5体育 HD"))
+        assertEquals("北京卫视", Catalog.key("BRTV 北京卫视 (1080p)"))
+        assertEquals("江苏卫视", Catalog.key("江苏卫视高清"))
+        assertNotEquals(Catalog.key("CCTV-4 Asia"), Catalog.key("CCTV-4 Europe"))
+        assertNotEquals(Catalog.key("CCTV4K"), Catalog.key("CCTV-4"))
+        assertNotEquals(Catalog.key("CCTV-16"), Catalog.key("CCTV-16 4K"))
+    }
+
+    @Test fun secondaryAcceptsM3uAndNormalizedFallback() {
+        val text = "#EXTM3U\n#EXTINF:-1,Hunan TV (720p)\nhttps://tv.example.org/a.m3u8\n" +
+            "#EXTINF:-1,CCTV5+\nhttps://tv.example.org/b.m3u8\n#EXTINF:-1,Local\nhttps://tv.example.org/c.m3u8"
+        val baseline = Catalog.online(text, secondary = true)
+        assertEquals(listOf("卫视","央视","地方"), baseline.map { it.group })
+        assertEquals(baseline, Catalog.online("地方,#genre#\n湖南卫视,https://tv.example.org/a.m3u8\n" +
+            "CCTV-5+,https://tv.example.org/b.m3u8\nLocal,https://tv.example.org/c.m3u8", true))
+    }
 }

@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.roy2651.ktv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 10
-        versionName = "2.4.0"
+        versionCode = 11
+        versionName = "2.5.0"
     }
 
     val keyFile = rootProject.file("signing/keystore.properties")
@@ -57,6 +57,7 @@ kotlin {
 
 dependencies {
     implementation("androidx.activity:activity:1.9.2")
+    implementation("com.google.zxing:core:3.5.3")
     val media3 = "1.11.2"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")

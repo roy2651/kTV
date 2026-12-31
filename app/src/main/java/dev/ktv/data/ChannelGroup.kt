@@ -13,14 +13,20 @@ data class ChannelGroup(val key: String, val name: String, val items: List<Chann
         private val satellite = setOf("卫视", "卫视频道", "卫视台")
 
         fun build(channels: List<Channel>, stars: Set<String>, telecom: List<Channel>,
-                  recent: List<String> = emptyList(), playable: List<Channel> = emptyList()) = buildList {
+                  recent: List<String> = emptyList(), playable: List<Channel> = emptyList(),
+                  custom: Map<String, List<String>> = emptyMap(), ordered: Boolean = false) = buildList {
             fun section(id: String, name: String, rows: List<Channel>) {
                 if (rows.isNotEmpty()) add(ChannelGroup(id, name, rows))
             }
             section(ALL, "全部频道", channels)
-            section("cctv", "央视", channels.filter {
+            for ((name, ids) in custom) {
+                val members = ids.toHashSet()
+                section("custom/$name", name, channels.filter { it.id in members })
+            }
+            val national = channels.filter {
                 it.group in central || it.name.startsWith("CCTV", true)
-            }.sortedWith(compareBy({ number.find(it.name)?.groupValues?.get(1)?.toIntOrNull() ?: 100 },
+            }
+            section("cctv", "央视", if (ordered) national else national.sortedWith(compareBy({ number.find(it.name)?.groupValues?.get(1)?.toIntOrNull() ?: 100 },
                 { it.name.length })))
             section("satellite", "卫视", channels.filter { it.group in satellite || it.name.contains("卫视") })
             // Only the bundled groups, without any same-named internet fallbacks.

@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c111b">
+<title>kTV · 手机配置</title>
+<style>
+:root{color-scheme:dark;--bg:#0c111b;--panel:#161f2e;--line:#293549;--dim:#a1b0c6;--green:#c1fc62}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:#f3f6fb;font:15px/1.55 system-ui,sans-serif;max-width:680px;padding:22px 16px 116px}
+header,nav,.row,footer,.channel,.actions{display:flex;align-items:center;gap:8px}
+header,.row,footer{justify-content:space-between}
+.logo{color:var(--green);font:bold italic 31px/1 system-ui;letter-spacing:-2px}
+small,p,.dim{color:var(--dim);font-size:13px}
+p{margin:8px 0 14px}
+h1{font-size:21px;margin:0}h2{margin:0 0 10px;font-size:17px}
+#connection{color:var(--dim);display:flex;gap:8px;align-items:center;font-size:13px}
+#connection:before{content:"";width:8px;height:8px;background:#ffad72;border-radius:50%}
+#connection.on:before{background:var(--green)}
+button,input,select,.button{font:inherit;color:inherit;border:1px solid transparent;border-radius:12px;background:var(--panel);padding:10px 13px;min-height:44px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+button:active,.button:active{opacity:.6}
+button:disabled{opacity:.45;cursor:default}
+input,select{width:100%;min-width:0;background:#101724;border-color:var(--line);font-size:16px}
+input:focus,select:focus{outline:1px solid var(--green)}
+nav{margin:22px 0 20px;border-bottom:1px solid var(--line);gap:20px}
+nav button{background:none;border-radius:0;color:var(--dim);font-weight:600;padding:10px 3px 13px;border-bottom:3px solid transparent}
+nav button.active{color:var(--green);border-color:var(--green)}
+.box{background:var(--panel);padding:16px;border-radius:16px;margin:12px 0}
+.box button,.button{background:#253246}
+button.accent,.accent{background:var(--green);color:#15210d;font-weight:650}
+button.link{padding:6px;background:none;color:var(--green);font-size:14px}
+.actions{flex-wrap:wrap;margin-top:10px}
+.tools{display:flex;gap:8px;margin:12px 0}
+#filter{width:46%;flex-shrink:0}
+#summary{font-size:13px;color:var(--dim)}
+.channel{padding:13px 0;border-bottom:1px solid var(--line)}
+.rank{font:13px ui-monospace,monospace;color:var(--dim);min-width:23px;text-align:center}
+.label{min-width:0;flex:auto}.label strong,.label small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.label strong{font-size:16px}
+.channel button{min-width:40px;min-height:42px;padding:6px;border-radius:10px;font-size:14px}
+.channel .star{background:none;font-size:23px;padding:0;min-width:32px}
+.mark{color:var(--green)}
+.warn{color:#ffb894}
+.edit{display:flex;flex-wrap:wrap;gap:7px;padding:12px 0 14px}
+.edit button,.actions button,.button{font-size:14px}
+.edit button.chosen{background:#233a26;color:var(--green)}
+footer{position:fixed;bottom:0;background:#101724;left:50%;transform:translateX(-50%);width:min(680px,100%);padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);z-index:2}
+footer .accent{min-width:44%}
+#toast{position:fixed;bottom:calc(90px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:#e5ecf6;color:#101724;font-weight:600;padding:11px 18px;border-radius:12px;width:max-content;max-width:90%;z-index:5}
+[hidden]{display:none!important}label.button{display:inline-flex;align-items:center}
+.wrap{overflow-wrap:anywhere}
+@media(max-width:370px){body{padding-inline:11px}.channel{gap:5px}nav{gap:14px}.rank{min-width:18px}footer{padding-inline:11px}}
+</style>
+<header><div class="row"><span class="logo">kTV</span><h1>手机配置</h1></div><button id="connection" class="link" aria-label="刷新连接">等待连接</button></header>
+<section id="auth" class="box">
+ <h2>连接电视</h2>
+ <p>保持电视的扫码页打开。使用家庭局域网通过 HTTP 明文连接，请勿在公共网络使用。</p>
+ <input id="pin" type="text" inputmode="numeric" maxlength="6" placeholder="电视上的 6 位连接码" autocomplete="off">
+ <div class="actions"><button id="pair" class="accent">连接电视</button></div>
+</section>
+<main hidden id="app">
+<nav><button class="active">整理频道</button><button>播放源</button><button>配置备份</button></nav>
+<section id="lineup">
+ <div class="row"><h2 id="total" style="margin:0">全部频道</h2><button class="link" id="newGroup">＋ 新建分类</button></div>
+ <div class="tools"><input id="q" type="search" placeholder="搜索频道" aria-label="搜索频道"><select aria-label="筛选频道" id="filter"></select></div>
+ <div id="groupActions" class="actions"></div>
+ <div class="row"><span id="summary"></span><button class="link" id="batch">隐藏筛选结果</button></div>
+ <div id="list"></div>
+ <button id="more" hidden>再看 60 台</button>
+</section>
+<section id="feeds" hidden>
+ <h2>在线目录</h2><p id="mode"></p>
+ <div id="directories"></div>
+ <div class="row"><label for="hours">前台自动更新间隔</label><select id="hours" style="width:42%"></select></div>
+ <p>到期后更新已启用的网址清单，返回电视桌面时暂停。开关和间隔需要保存到电视。</p>
+ <div class="actions"><button id="refresh">立即更新</button><button id="reload">刷新进度</button></div>
+ <br><h2 id="subTitle">我的订阅</h2><div id="subs"></div>
+ <div class="box">
+  <h2 id="slotTitle">添加订阅</h2>
+  <p>下方操作立即生效。仅导入可信清单，在家庭网络内明文传输。文件最大 2 MB，UTF-8 编码。</p>
+  <input type="url" autocomplete="off" id="url" placeholder="https://…  M3U / TXT / HLS" aria-label="订阅网址">
+  <div class="actions"><button id="add" class="accent">保存网址</button><label class="button">选择文件<input hidden type="file" id="file" accept=".m3u,.m3u8,.txt"></label><button hidden id="cancel">取消替换</button></div>
+ </div>
+</section>
+<section id="backups" hidden>
+ <div class="box"><h2>下载配置</h2><p>保存频道顺序、隐藏、收藏、自定义分类、目录开关、更新间隔、节目单和台标开关、播放偏好。仅导出已经保存到电视的设置。</p><button id="download" class="accent">下载 JSON 备份</button></div>
+ <div class="box"><h2>恢复配置</h2><p>导入 kTV 备份会覆盖上述设置。请只使用自己的备份文件，频道按名称匹配。</p><label class="button">选择备份文件<input type="file" id="restore" hidden accept=".json,application/json"></label></div>
+ <p>订阅文件、订阅网址、节目单网址、来源模式、观看记录与故障记录不包含在备份中。换设备后请单独添加订阅。</p>
+ <button id="reset">恢复默认频道排序</button>
+</section>
+<p>请仅在可信家庭网络使用。电视端离开扫码页或打开满 10 分钟后连接关闭。</p>
+<footer><button id="undo" class="link">撤销修改</button><button id="save" class="accent">保存到电视</button></footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+let token = location.hash.slice(1), state, profile, dirty = false, pending = false
+let editId, replaceSlot, pageSize = 60, toastTimer, tab = 0
+history.replaceState(null, '', '/')
+function notify(message) {
+  clearTimeout(toastTimer)
+  $('toast').textContent = message
+  $('toast').hidden = false
+  toastTimer = setTimeout(() => $('toast').hidden = true, 3600)
+}
+function node(tag, text, cls) {
+  const el = document.createElement(tag)
+  if (text !== undefined) el.textContent = text
+  if (cls) el.className = cls
+  return el
+}
+function button(parent, label, fn, cls) {
+  const el = node('button', label, cls)
+  el.onclick = fn
+  parent.append(el)
+  return el
+}
+function updateBar() {
+  $('undo').disabled = !dirty || pending
+  $('save').disabled = !dirty || pending
+  $('save').textContent = pending ? '请稍候…' : dirty ? '保存到电视' : '已与电视同步'
+}
+function changed() { dirty = true; updateBar() }
+async function api(action, data = {}) {
+  const res = await fetch('/api', {method:'POST', headers:{'Content-Type':'application/json','X-Ktv':token},
+    body:JSON.stringify({action, version:state?.version, ...data})})
+  if (res.status === 403) throw Error('连接码不正确或过期，请重新扫码')
+  if (res.status === 413) throw Error('内容过大，请缩小文件后再试')
+  if (!res.ok) throw Error('连接已失效，请重新扫码')
+  const result = await res.json()
+  if (result.token) { token = result.token; return api('state') }
+  if (result.error) throw Error(result.error)
+  return result
+}
+async function run(action, data = {}) {
+  if (pending) return
+  if (dirty && action !== 'save') return notify('请先保存到电视或撤销修改')
+  pending = true
+  $('app').inert = true
+  updateBar()
+  try {
+    let next = await api(action, data)
+    while (next.busy) {
+      await new Promise(resolve => setTimeout(resolve, 800))
+      next = await api('state')
+    }
+    state = next
+    $('connection').textContent = '已连接'
+    $('connection').className = 'on'
+    $('auth').hidden = true
+    $('app').hidden = false
+    resetDraft()
+    if (['add','replace'].includes(action) && !next.notice.includes('失败')) setTarget()
+    if (action !== 'state') notify(next.notice || '已更新')
+  } catch (e) {
+    if (e instanceof TypeError) {
+      $('connection').textContent = '连接中断'
+      $('connection').className = ''
+      notify('无法连接电视，请重新打开扫码页')
+    } else notify(e.message)
+  } finally {
+    pending = false
+    $('app').inert = false
+    updateBar()
+  }
+}
+// Avoid keeping a stale "connected" indicator after the TV leaves the pairing screen.
+async function ping() {
+  if (!state || pending || document.hidden) return
+  try {
+    const live = await api('ping')
+    $('connection').className = 'on'
+    $('connection').textContent = live.version===state.version ? '已连接' : '请刷新'
+  } catch {
+    $('connection').className = ''
+    $('connection').textContent = '请重新扫码'
+  }
+}
+setInterval(ping,20000)
+document.addEventListener('visibilitychange',ping)
+function resetDraft() {
+  profile = JSON.parse(JSON.stringify(state.profile))
+  dirty = false
+  editId = null
+  filters()
+  draw()
+  feeds()
+  updateBar()
+}
+function filters() {
+  const f = $('filter'), last = f.value
+  f.replaceChildren()
+  for (const [key,title] of Object.entries({all:'全部频道',star:'我的收藏',hidden:'已隐藏',bad:'疑似失效'}))
+    f.add(new Option(title,key))
+  profile.layout.groups.forEach((g,i) => f.add(new Option('★ '+g.name,'g'+i)))
+  for (const name of new Set(state.channels.map(c => c.group))) f.add(new Option(name,'s'+name))
+  f.value = last
+  if (!f.value) f.value = 'all'
+}
+function toggle(ids,id) {
+  const i = ids.indexOf(id)
+  if (i < 0) ids.push(id)
+  else ids.splice(i,1)
+  changed()
+  draw()
+}
+function draw() {
+  const {order,hidden,groups} = profile.layout
+  const ranks = new Map(order.map((id,i) => [id,i]))
+  const rows = [...state.channels].sort((a,b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity))
+  const off = new Set(hidden), stars = new Set(profile.stars)
+  const f = $('filter').value, group = f[0] === 'g' ? groups[Number(f.slice(1))] : null
+  const members = new Set(group?.ids)
+  const query = $('q').value.toLowerCase().replace(/[ -]/g,'')
+  const filtered = rows.filter(c => {
+    if (!(c.name+' '+c.id).toLowerCase().replace(/[ -]/g,'').includes(query)) return false
+    if (group) return members.has(c.id)
+    if (f === 'star') return stars.has(c.id)
+    if (f === 'hidden') return off.has(c.id)
+    if (f === 'bad') return c.suspect
+    return f === 'all' || f.slice(1) === c.group
+  })
+  $('total').textContent = '频道 · '+rows.length
+  $('summary').textContent = '匹配 '+filtered.length+' 台  ·  已隐藏 '+rows.filter(c=>off.has(c.id)).length+' 台'
+  const actions = $('groupActions')
+  actions.replaceChildren()
+  if (group) {
+    button(actions,'添加频道',()=> { $('filter').value='all'; $('q').value=''; draw(); notify('点频道右侧的 ··· 选择分类') })
+    button(actions,'改名',()=>nameGroup(group))
+    button(actions,'删除分类',()=> {
+      if (confirm('删除「'+group.name+'」？频道会保留。')) {
+        groups.splice(groups.indexOf(group),1); changed(); $('filter').value='all'; filters(); draw()
+      }
+    },'warn')
+  }
+  if (f === 'bad') actions.append(node('small','所有线路连续失败或已隔离才会列出。清除网络记录不会解除解码隔离。'))
+  const restore = filtered.every(c=>off.has(c.id))
+  $('batch').hidden = !filtered.length || (!restore && f === 'all' && !query)
+  $('batch').textContent = restore ? '恢复筛选结果' : '隐藏筛选结果'
+  $('batch').onclick = () => {
+    if (!confirm((restore?'恢复':'隐藏')+'匹配的 '+filtered.length+' 个频道？')) return
+    filtered.forEach(c=>restore ? off.delete(c.id) : off.add(c.id))
+    if (rows.every(c=>off.has(c.id))) return notify('请至少保留一个可见频道')
+    profile.layout.hidden = [...off]; changed(); draw()
+  }
+  const list = $('list')
+  list.replaceChildren()
+  if (!filtered.length) list.append(node('p',group?'分类为空，点「添加频道」开始整理。':'没有匹配的频道'))
+  const indices = new Map(rows.map((c,i)=>[c.id,i]))
+  filtered.slice(0,pageSize).forEach((c,i)=>{
+    const id = c.id, pos = indices.get(id), row = node('div',undefined,'channel')
+    const title = node('div',undefined,'label')
+    title.append(node('strong',c.name),node('small',c.group+' · '+c.count+' 条线路'+(c.suspect?' · 疑似失效':''),c.suspect?'warn':''))
+    row.append(node('span',String(pos+1).padStart(2,'0'),'rank'),title)
+    button(row,stars.has(id)?'★':'☆',()=>toggle(profile.stars,id),'star '+(stars.has(id)?'mark':'')).ariaLabel='收藏 '+c.name
+    button(row,off.has(id)?'恢复':'隐藏',()=>toggle(hidden,id),off.has(id)?'mark':'')
+    button(row,editId===id?'收起':'···',()=> { editId = editId===id ? null : id; draw() }).ariaLabel='整理 '+c.name
+    list.append(row)
+    if (editId!==id) return
+    const edit = node('div',undefined,'edit')
+    function move(to) {
+      if (to < 0 || to >= rows.length) return
+      const reordered = rows.map(x=>x.id)
+      reordered.splice(to,0,reordered.splice(pos,1)[0])
+      profile.layout.order = reordered.concat(order.filter(x=>!indices.has(x)))
+      changed(); draw()
+      list.querySelector('.edit')?.scrollIntoView({block:'center'})
+    }
+    button(edit,'置顶',()=>move(0)).disabled = pos===0
+    button(edit,'上移',()=>move(i ? indices.get(filtered[i-1].id) : -1)).disabled = !i
+    button(edit,'下移',()=>move(indices.get(filtered[i+1]?.id))).disabled = i===filtered.length-1
+    button(edit,'移到…',()=> {
+      const n = Number(prompt('在全部频道中的位置（1 到 '+rows.length+'）',pos+1))
+      if (Number.isInteger(n) && n>0) move(n-1)
+    })
+    for (const g of groups) {
+      const yes = g.ids.includes(id)
+      button(edit,(yes?'✓ ':'＋ ')+g.name,()=>toggle(g.ids,id),yes?'chosen':'')
+    }
+    button(edit,'新建分类',()=>nameGroup(null,id),'link')
+    if (c.suspect) button(edit,'清除网络失败记录',()=>run('clear',{id}),'warn')
+    list.append(edit)
+  })
+  $('more').hidden = filtered.length<=pageSize
+}
+function nameGroup(group, id) {
+  const name = prompt('分类名称（最多 20 个字）',group?.name || '')?.trim()
+  if (!name) return
+  const groups = profile.layout.groups
+  if (name.length>20 || groups.some(g=>g!==group && g.name===name)) return notify('名称太长或已存在')
+  if (group) group.name = name
+  else {
+    if (groups.length>=32) return notify('最多 32 个分类')
+    groups.push({name,ids:id?[id]:[]})
+    if (!id) notify('点频道右侧的 ··· 加入新分类')
+  }
+  changed(); filters(); draw()
+}
+function setTarget(slot) {
+  replaceSlot = slot
+  $('url').value = ''
+  $('slotTitle').textContent = slot===undefined ? '添加订阅' : '替换订阅 '+(slot+1)
+  $('cancel').hidden = slot===undefined
+  if (slot!==undefined) $('slotTitle').scrollIntoView({block:'center'})
+}
+function feeds() {
+  $('directories').replaceChildren()
+  $('mode').textContent = '当前为「'+state.mode+'」。目录只在合并模式生效，模式在电视端切换。'
+  state.providers.forEach((text,i)=>{
+    const key = 'provider'+i, row = node('div',undefined,'row box')
+    row.append(node('span',text,'label'))
+    const sync = () => { control.textContent = profile.flags[key]?'已启用':'已停用'; control.className=profile.flags[key]?'mark':'' }
+    const control = button(row,'',()=>{ profile.flags[key]=!profile.flags[key]; changed(); sync() })
+    sync()
+    $('directories').append(row)
+  })
+  $('hours').value = String(profile.hours)
+  $('refresh').disabled = !state.canUpdate
+  $('subs').replaceChildren()
+  $('subTitle').textContent = '我的订阅 · '+state.subscriptions.length+' / 6'
+  state.subscriptions.forEach(s=>{
+    const box = node('div',undefined,'box wrap'), actions = node('div',undefined,'actions'), slot=s.slot
+    box.append(node('strong',(slot+1)+'  '+s.name),node('div',s.count+' 台 · '+s.status,'dim'),actions)
+    button(actions,s.enabled?'停用':'启用',()=>run('toggle',{slot,enable:!s.enabled}))
+    button(actions,'替换',()=>setTarget(slot))
+    button(actions,'删除',()=>{ if (confirm('立即删除订阅 '+(slot+1)+'？')) {setTarget(); run('delete',{slot})} },'warn')
+    $('subs').append(box)
+  })
+}
+function submit(data) {
+  const slot = replaceSlot
+  if (slot!==undefined && !confirm('替换并启用订阅 '+(slot+1)+'？')) return
+  run(slot===undefined?'add':'replace',{slot,...data})
+}
+function pick(id, read) {
+  $(id).onchange = async e=>{
+    const file=e.target.files[0]
+    e.target.value=''
+    if (!file) return
+    if (!file.size || file.size>2097152) return notify('请选择 2 MB 以内的非空文件')
+    try { read(await file.text()) } catch { notify('文件内容无效') }
+  }
+}
+document.querySelectorAll('nav button').forEach((b,i)=>{
+  b.onclick=()=>{
+    tab=i
+    document.querySelectorAll('nav button').forEach((x,j)=>x.classList.toggle('active',tab===j))
+    ;['lineup','feeds','backups'].forEach((key,j)=>$(key).hidden=tab!==j)
+  }
+})
+$('connection').onclick=()=>{
+  if (!state || pending) return
+  if (dirty && !confirm('从电视重新读取设置？未保存的修改会丢失。')) return
+  const old=state, wasDirty=dirty
+  dirty=false
+  run('state').then(()=>{if (old===state && wasDirty) changed()})
+}
+$('pair').onclick=()=>{token=$('pin').value.trim();$('pin').value='';run('state')}
+$('save').onclick=()=>run('save',{profile})
+$('undo').onclick=resetDraft
+$('q').oninput=$('filter').onchange=()=>{ pageSize=60; editId=null; draw() }
+$('more').onclick=()=>{ pageSize+=60; draw() }
+$('newGroup').onclick=()=>nameGroup()
+for (const h of [1,3,6,12,24]) $('hours').add(new Option(h+' 小时',String(h)))
+$('hours').onchange=()=>{profile.hours=Number($('hours').value); changed()}
+$('add').onclick=()=>{const url=$('url').value.trim(); if (url) submit({url}); else notify('请先输入网址')}
+$('cancel').onclick=()=>setTarget()
+$('refresh').onclick=()=>run('refresh')
+$('reload').onclick=()=>run('state')
+pick('file', text=>submit({text}))
+$('download').onclick=()=>{
+  if (dirty) return notify('请先保存到电视')
+  const link=node('a')
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(state.profile)],{type:'application/json'}))
+  link.download='kTV-'+new Date().toISOString().slice(0,10)+'.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),3000)
+}
+pick('restore', text=>{
+  const backup=JSON.parse(text)
+  if (backup.format!=='ktv-settings-1') return notify('无法识别该备份')
+  if (confirm('立即覆盖电视的频道布局、收藏、更新及播放设置？未保存的修改会丢失。')) run('save',{profile:backup})
+})
+$('reset').onclick=()=>{profile.layout.order=[]; changed(); draw(); notify('已恢复默认顺序，请保存到电视')}
+if (token) run('state')
+</script>
+</html>

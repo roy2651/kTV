@@ -1,0 +1,56 @@
+name: Channel lists
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/catalog.py', '.github/workflows/catalog.yml']
+
+concurrency:
+  group: refresh-public-catalog
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    if: github.repository == 'roy2651/kTV' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Refresh independent catalogs
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools -p 'test_*.py'
+          mkdir catalog-out
+          parent=""
+          if git ls-remote --exit-code origin refs/heads/channel-index; then
+            git fetch --depth=1 origin refs/heads/channel-index
+            parent=$(git rev-parse FETCH_HEAD)
+            for file in community.txt directory.txt; do
+              if git cat-file -e "FETCH_HEAD:$file"; then
+                git show "FETCH_HEAD:$file" >"catalog-out/$file"
+              fi
+            done
+          fi
+          python3 tools/catalog.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/catalog.index"
+          git read-tree --empty
+          for file in community.txt directory.txt; do
+            if test -s "catalog-out/$file"; then
+              git update-index --add --cacheinfo 100644 "$(git hash-object -w "catalog-out/$file")" "$file"
+            fi
+          done
+          tree=$(git write-tree)
+          if [[ -n "$parent" ]]; then
+            if [[ "$tree" == "$(git rev-parse 'FETCH_HEAD^{tree}')" ]]; then exit 0; fi
+            commit=$(git commit-tree "$tree" -p "$parent" -m "Refresh public channel lists")
+          else
+            commit=$(git commit-tree "$tree" -m "Initialize public channel lists")
+          fi
+          git push origin "$commit:refs/heads/channel-index"

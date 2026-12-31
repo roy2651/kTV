@@ -15,15 +15,17 @@ data class Subscription(
     val url: String = "",
     val updatedAt: Long = 0L,
 ) {
-    fun needsRefresh(now: Long) = url.isNotBlank() && now - updatedAt >= 6 * 60 * 60 * 1000L
+    fun needsRefresh(now: Long, interval: Long = 6 * 3_600_000L) =
+        url.isNotBlank() && (now < updatedAt || now - updatedAt >= interval)
 }
 
 internal class ShrunkPlaylist : IOException()
 
 /** Network I/O stays outside the process-wide lock used by readers and writers of each AtomicFile. */
-class SubscriptionStore(private val context: Context, private val online: Boolean = false, slot: Int = 0) {
+class SubscriptionStore(private val context: Context, private val online: Boolean = false, private val slot: Int = 0) {
     // Slot zero keeps the 2.3 file (including its AtomicFile backup) in place.
     private val filename = when {
+        online && slot == 1 -> "directory.cache"
         online -> "community.cache"
         slot == 0 -> "playlist.cache"
         else -> "playlist-$slot.cache"
@@ -37,13 +39,14 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
     }
 
     private fun parse(text: String, url: String) =
-        if (online) Catalog.online(text) else Playlist.parse(text, url, multicast = url.isEmpty())
+        if (online) Catalog.online(text, secondary = slot == 1) else Playlist.parse(text, url, multicast = url.isEmpty())
 
-    fun refreshCommunity(previous: Subscription): Subscription {
+    fun refreshCommunity(previous: Subscription, valid: () -> Boolean = { true }): Subscription {
         check(online)
-        for (address in Catalog.mirrors) {
+        for (address in if (slot == 1) Catalog.directory else Catalog.mirrors) {
+            if (!valid()) throw IOException("Cancelled")
             try {
-                return fetch(address, previous)
+                return fetch(address, previous, valid)
             } catch (_: IOException) {
                 // Try the other HTTPS endpoint.
             } catch (_: IllegalArgumentException) {
@@ -67,6 +70,11 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
             }
         }
         return Subscription(parse(text, url), url, updated)
+    }
+
+    fun importText(text: String): Subscription {
+        require(!online && text.toByteArray().size <= 2 * 1024 * 1024)
+        return replace(text, "")
     }
 
     fun importFile(uri: Uri): Subscription {

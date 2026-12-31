@@ -707,4 +707,33 @@ class HomeTest {
             assertNull(activity.findViewById<PlayerView>(R.id.video).player)
         }
     }
+
+    @Test fun sortingKeepsPlayerButHidingCurrentStopsAndRestoresFocus() = withHome { activity ->
+        val player = activity.findViewById<PlayerView>(R.id.video)
+        val before = requireNotNull(player.player)
+        val rows = activity.findViewById<ListView>(R.id.options)
+        val list = activity.findViewById<ListView>(R.id.channels)
+        fun choose(prefix: String) {
+            val i = (0 until rows.count).first { rows.getItemAtPosition(it).toString().startsWith(prefix) }
+            rows.performItemClick(null, i, i.toLong())
+            settle()
+        }
+        key(activity, KeyEvent.KEYCODE_MENU)
+        settle()
+        choose("频道管理")
+        choose("下移")
+        assertSame(before, player.player)
+        assertTrue(rows.hasFocus())
+        choose("隐藏频道")
+        assertEquals(2, list.count)
+        assertNull(player.player)
+        assertTrue(list.hasFocus())
+        key(activity, KeyEvent.KEYCODE_MENU)
+        settle()
+        choose("频道管理")
+        choose("恢复隐藏频道")
+        choose("恢复全部")
+        assertEquals(3, list.count)
+        assertNull(player.player)
+    }
 }

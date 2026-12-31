@@ -2,6 +2,7 @@ package dev.ktv.player
 
 import android.content.Context
 import androidx.core.content.edit
+import dev.ktv.data.Catalog
 import dev.ktv.data.Channel
 import dev.ktv.data.Playlist
 
@@ -42,6 +43,17 @@ internal class RouteHistory(context: Context, private val now: () -> Long = Syst
     private val recent = linkedMapOf<String, List<Observation>>()
 
     init {
+        // Channel aliases may change after an upgrade. Keep the old safety latch effective.
+        val blocked = settings.all.filter { (k, v) -> k.startsWith("blocked/stream/") && v == true }
+        if (blocked.isNotEmpty()) settings.edit {
+            for (key in blocked.keys) {
+                val canonical = "blocked/" + Catalog.canonicalId(key.removePrefix("blocked/"))
+                if (canonical != key) {
+                    putBoolean(canonical, true)
+                    remove(key)
+                }
+            }
+        }
         val time = now()
         val rows = store.all
         for ((key, raw) in rows) {
@@ -85,6 +97,31 @@ internal class RouteHistory(context: Context, private val now: () -> Long = Syst
 
     fun playable(channel: Channel) = channel.routes.any { lookup(it)?.failed == false } &&
         !settings.getBoolean("blocked/${channel.id}", false)
+
+    // An untried fallback is never evidence of a dead channel.
+    fun suspect(channel: Channel): Boolean {
+        val time = now()
+        return channel.routes.all { url ->
+            val rows = attempts(url, time)
+            isolated(rows.firstOrNull(), time) || (rows.size >= 2 && rows[0].failed && rows[1].failed)
+        }
+    }
+
+    fun clearNetworkFailures(channel: Channel) {
+        store.edit {
+            for (url in channel.routes) {
+                val id = key(url)
+                val rows = recent[id] ?: continue
+                if (isolated(rows.firstOrNull(), now())) continue
+                // Do not resurrect an older success as the most recent result.
+                if (rows.first().failed) {
+                    recent.remove(id)
+                    remove(id)
+                    revision++
+                }
+            }
+        }
+    }
 
     fun failures(channels: List<Channel>): List<String> {
         val clock = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.CHINA)

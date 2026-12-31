@@ -64,13 +64,17 @@ object Playlist {
         val groups = mutableMapOf<String, String>()
         val metadata = mutableMapOf<String, Pair<String?, String?>>()
         fun add(name: String, group: String, address: String, header: String? = null) {
-            if (name.isBlank() || name.length > 120) return
+            if (name.isBlank() || name.length > 120 || name.any { it.isISOControl() } ||
+                address.length > 8192) return
             val route = when {
                 isHttpUrl(address) -> address
                 multicast -> address.replaceFirst("://@", "://").takeIf(::isMulticast) ?: return
                 else -> return
             }
-            routes.getOrPut(name) { linkedSetOf() }.add(route)
+            // A long legacy list should remain usable up to the limit, not disappear on upgrade.
+            if (routes.size >= Lineup.MAX_CHANNELS && name !in routes) return
+            val urls = routes.getOrPut(name) { linkedSetOf() }
+            if (urls.size < 64) urls.add(route)
             if (header != null && name !in metadata) {
                 metadata[name] = tvgId.find(header)?.groupValues?.get(1) to tvgName.find(header)?.groupValues?.get(1)
             }
@@ -79,6 +83,10 @@ object Playlist {
         var txtGroup = ""
         var pending: Triple<String, String, String>? = null
         input.lineSequence().map(String::trim).filter(String::isNotEmpty).forEach { line ->
+            if (line.length > 16384) {
+                pending = null
+                return@forEach
+            }
             when {
                 line.startsWith("#EXTINF:", true) -> {
                     var quoted = false

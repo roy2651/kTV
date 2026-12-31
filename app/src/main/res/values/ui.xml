@@ -69,4 +69,5 @@
     <string name="route_number">"线路  %1$d/%2$d"</string>
     <string name="counter">"%1$d  /  %2$d  频道     %3$s"</string>
     <string name="brand">kTV</string>
+    <string name="pairing_info">%1$s\n手动连接码   %2$s</string>
 </resources>

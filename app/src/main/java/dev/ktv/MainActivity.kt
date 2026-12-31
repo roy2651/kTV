@@ -19,6 +19,9 @@ import dev.ktv.data.*
 import dev.ktv.databinding.ChannelBinding
 import dev.ktv.databinding.ExitPromptBinding
 import dev.ktv.databinding.HomeBinding
+import dev.ktv.phone.PhonePanel
+import dev.ktv.phone.SettingsApi
+import dev.ktv.ui.LineupPanel
 import dev.ktv.player.LivePlayer
 import dev.ktv.player.RouteHistory
 import dev.ktv.ui.PlaybackPanel
@@ -54,6 +57,14 @@ class MainActivity : ComponentActivity() {
     private var interrupted = false
     private val list = ChannelAdapter()
     private val prefs by lazy { getSharedPreferences("viewing", MODE_PRIVATE) }
+    private var lineup = Lineup()
+    private var allChannels = emptyList<Channel>()
+    private val phone by lazy {
+        PhonePanel(ui, menu, ::manage, SettingsApi(prefs, sources, history, { allChannels }, ::saveProfile))
+    }
+    private val organizer by lazy {
+        LineupPanel(menu, ::manage, prefs, sources, history, { allChannels }, { current }, ::saveProfile)
+    }
     private var channels = emptyList<Channel>()
     private var player: LivePlayer? = null
     private var pausedId: String? = null
@@ -117,6 +128,7 @@ class MainActivity : ComponentActivity() {
         ui.categories.setOnItemClickListener { _, _, index, _ ->
             sections.getOrNull(index)?.let { openSection(it.key, current?.id) }
         }
+        lineup = Lineup.load(prefs)
         list.stars = prefs.getStringSet("stars", emptySet()).orEmpty().mapTo(mutableSetOf(), Catalog::canonicalId)
         ui.channels.adapter = list
         ui.channels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -162,15 +174,7 @@ class MainActivity : ComponentActivity() {
         listOf(ui.channels, ui.stage, ui.categories, ui.stars, ui.manage, ui.route, ui.star, ui.guide.root)
             .forEach { it.setOnKeyListener { _, _, event -> remoteKey(event) } }
         sources = Sources(this, { rebuild ->
-            if (rebuild) {
-                channels = sources.channels
-                if (foreground) {
-                    configureLogos()
-                    guides.sync(sources.mode)
-                }
-                refreshSections()
-                openSection(categories.active, current?.id ?: savedId, preserveFocus = list.count > 0)
-            }
+            if (rebuild) rebuildChannels()
             render()
             handleDocument()
         }, ::notifyUser)
@@ -191,6 +195,42 @@ class MainActivity : ComponentActivity() {
                 exit.continueWatching.requestFocusFromTouch()
             }
         })
+    }
+
+    private fun saveProfile(next: Profile) {
+        val previous = Profile.current(prefs)
+        if (previous == next) return
+        next.save(prefs)
+        lineup = next.lineup
+        list.stars = next.stars
+        if (previous.flags["compatible"] != next.flags["compatible"]) browseOnly()
+        else if (previous.flags["highBitrate"] != next.flags["highBitrate"]) player?.applyQuality()
+        sources.settingsChanged()
+    }
+
+    private fun rebuildChannels() {
+        val before = current?.id
+        allChannels = sources.channels
+        channels = lineup.arrange(allChannels)
+        if (channels.isEmpty() && allChannels.isNotEmpty()) {
+            // A newly selected source may contain only hidden stations. Keep navigation reachable.
+            browseOnly()
+            lineup = lineup.copy(hidden = lineup.hidden - allChannels.first().id)
+            prefs.edit { putString(Lineup.KEY, lineup.toJson().toString()) }
+            channels = lineup.arrange(allChannels)
+            notifyUser("当前来源没有可见频道，已恢复第一台并暂停播放")
+        }
+        if (foreground) {
+            configureLogos()
+            guides.sync(sources.mode)
+        }
+        refreshSections()
+        var key = categories.active
+        if (before != null && sectionFor(key)?.items?.any { it.id == before } != true) {
+            key = ChannelGroup.ALL
+            if (!sample && channels.none { it.id == before }) browseOnly()
+        }
+        openSection(key, before ?: savedId, preserveFocus = list.count > 0)
     }
 
     private fun dismissExit() {
@@ -231,7 +271,7 @@ class MainActivity : ComponentActivity() {
 
     private fun releasePlayback() {
         foreground = false
-        if (playbackPanel.testing) menu.close()
+        if (playbackPanel.testing || phone.active) menu.close()
         ui.root.removeCallbacks(guideTick)
         guides.stop()
         logos.allow(emptySet())
@@ -550,8 +590,8 @@ class MainActivity : ComponentActivity() {
     private fun refreshSections() {
         lastSectionRevision = history.revision
         sectionTime = System.currentTimeMillis()
-        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork, recent.ids,
-            channels.filter(history::playable))
+        val groups = ChannelGroup.build(channels, list.stars, lineup.arrange(sources.homeNetwork), recent.ids,
+            channels.filter(history::playable), lineup.groups, lineup.order.isNotEmpty())
         favorites = groups.find { it.key == ChannelGroup.FAVORITES }
         categories.items = groups.filterNot { it.key == ChannelGroup.FAVORITES }
         categories.notifyDataSetChanged()
@@ -768,6 +808,9 @@ class MainActivity : ComponentActivity() {
         val options = mutableListOf<Pair<String, () -> Unit>>()
         options.add("频道来源  ·  ${sources.mode.label}" to ::chooseSources)
         options.add("播放设置  ·  画质、选线与兼容模式" to { playbackPanel.settings() })
+        options.add("手机扫码配置  ·  整理频道与备份" to { phone.show() })
+        options.add("频道管理  ·  排序、隐藏与失效" to { organizer.show() })
+        options.add("在线目录与定时更新" to { organizer.providers() })
         if (sources.homeNetwork.isNotEmpty()) {
             options.add("家庭 IPTV 检测" to {
                 playbackPanel.diagnose(sources.homeNetwork, ::browseOnly)

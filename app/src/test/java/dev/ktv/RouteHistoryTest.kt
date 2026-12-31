@@ -131,4 +131,29 @@ class RouteHistoryTest {
         afterRestart.record(http, Outcome.FRAME)
         assertFalse(afterRestart.isolated(http))
     }
+
+    @Test fun onlyAllFailedRoutesCountAndNetworkResetPreservesIsolation() {
+        val history = RouteHistory(app)
+        repeat(2) { history.record(http, Outcome.TIMEOUT) }
+        assertFalse(history.suspect(channel))
+        history.record(lan, Outcome.INPUT)
+        assertFalse(history.suspect(channel))
+        history.record(lan, Outcome.OUTPUT)
+        assertTrue(history.suspect(channel))
+        history.clearNetworkFailures(channel)
+        val restored = RouteHistory(app)
+        assertTrue(restored.isolated(lan))
+        assertNull(restored.lookup(http))
+        assertFalse(restored.suspect(channel))
+        restored.record(http, Outcome.STABLE)
+        assertFalse(restored.suspect(channel))
+    }
+
+    @Test fun oldAliasDoesNotLoseSafetyLatch() {
+        val prefs = app.getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("blocked/stream/CCTV5高清", true).apply()
+        RouteHistory(app)
+        assertTrue(prefs.getBoolean("blocked/stream/CCTV-5", false))
+        assertFalse(prefs.contains("blocked/stream/CCTV5高清"))
+    }
 }
