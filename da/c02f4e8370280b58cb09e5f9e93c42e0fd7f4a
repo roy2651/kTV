@@ -1,0 +1,65 @@
+app/src/test/java/dev/ktv/LivePlayerTest.kt
+  s_5ffcb8897f62ca::t_d71467e9226c62 205-239
+app/src/main/java/dev/ktv/player/RouteOrder.kt
+  s_5ffcb8897f62ca::t_f0c7210db188f9 11-13
+app/src/test/java/dev/ktv/HomeTest.kt
+  s_5ffcb8897f62ca::t_221d95b7d816cf 691-709
+  s_5ffcb8897f62ca::t_aaba8e3a6bdf6c 239
+  s_5ffcb8897f62ca::t_4004cb8d262f04 625-641,643-677,680-690
+  s_5ffcb8897f62ca::t_83ce04960fba7c 642,678-679
+app/src/main/java/dev/ktv/ui/PlaybackPanel.kt
+  s_5ffcb8897f62ca::t_f0c7210db188f9 17-19,38-40,42-48,63-75
+app/src/test/java/dev/ktv/SubscriptionTest.kt
+  s_5ffcb8897f62ca::t_78d527af21ce97 79-108
+app/build.gradle.kts
+  s_5ffcb8897f62ca::t_39046a8e32e6bc 17-18
+app/src/main/java/dev/ktv/ui/SubscriptionPanel.kt
+  s_5ffcb8897f62ca::t_91a2aa6da1b075 1-19,21-123
+  s_5ffcb8897f62ca::t_1a553cbce4848b 20
+app/src/main/java/dev/ktv/data/ChannelGroup.kt
+  s_5ffcb8897f62ca::t_b7f64d6450a0c9 8,16,32
+README.md
+  s_5ffcb8897f62ca::t_aea9e0c113ffde 7,21-30,55-62,91,97,145-148
+app/src/main/java/dev/ktv/data/Sources.kt
+  s_5ffcb8897f62ca::t_db5aede8334781 6,8,10,16,31-46,51,53,57-58,70,77,79,95,105,107-108,113-122,127-130,134,137,147,152-157,163-189,192-193,197-198,201,203-205,207-209,211,213,220-224
+  s_5ffcb8897f62ca::t_1a553cbce4848b 158-162
+app/src/main/java/dev/ktv/data/Subscription.kt
+  s_5ffcb8897f62ca::t_1a553cbce4848b 42,102-103
+  s_5ffcb8897f62ca::t_39046a8e32e6bc 21-22,24-30,46,78,88,111-112,115-118,122-123
+app/src/main/java/dev/ktv/player/RouteHistory.kt
+  s_5ffcb8897f62ca::t_f0c7210db188f9 89-99
+  s_5ffcb8897f62ca::t_1a553cbce4848b 17-18,21,32-33,78-79,81,83-84,86-88,102,114,123-128,155
+  s_5ffcb8897f62ca::t_f53b68ab24d57b 38,42,48-51,64-68,75-77,80,82,85,101,103-113,115-121,129-131,134,138-139,145,151-154,166-173,180
+docs/release-notes.md
+  s_5ffcb8897f62ca::t_aea9e0c113ffde 1,3,5,7-9,11,13-15,17
+app/src/main/java/dev/ktv/player/LivePlayer.kt
+  s_5ffcb8897f62ca::t_92e48cb7d239d5 75,101-104,143-144,146,157,161,178-180,210,222-223,236-250,261-264,310-311,332-333,368,395,441-442
+  s_5ffcb8897f62ca::t_f0c7210db188f9 266-270
+app/src/test/java/dev/ktv/SourcesTest.kt
+  s_5ffcb8897f62ca::t_9352f62be4755d 95-132
+  s_5ffcb8897f62ca::t_aaba8e3a6bdf6c 54,71-73,82-87,89-90
+app/src/test/java/dev/ktv/RouteHistoryTest.kt
+  s_5ffcb8897f62ca::t_18ebd42b473b4d 122-133
+  s_5ffcb8897f62ca::t_aa8ba1303fd7b1 75-121
+app/src/main/java/dev/ktv/MainActivity.kt
+  s_5ffcb8897f62ca::t_aaba8e3a6bdf6c 30,39,776,780-781,796,817
+  s_5ffcb8897f62ca::t_1a553cbce4848b 547-549,551-552,576-578,607-608,611-613
+  s_5ffcb8897f62ca::t_f0c7210db188f9 104,110,240,246-252,711,747,770,773
+  s_5ffcb8897f62ca::t_b7f64d6450a0c9 407,460,553-554,574-575,579-581
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dac02f4e8370280b58cb09e5f9e93c42e0fd7f4a",
+  "prompts": {},
+  "sessions": {
+    "s_5ffcb8897f62ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5c8-8532-7e33-b434-a95869f9561d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "roy2651 <14157170+roy2651@users.noreply.github.com>"
+    }
+  }
+}
