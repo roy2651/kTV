@@ -8,9 +8,9 @@ class RouteOrder(count: Int, start: Int, cooling: Set<Int> = emptySet(), score: 
     private var cursor = 0
     val index get() = ranked[cursor]
 
-    fun advance(): Boolean {
-        if (cursor == ranked.lastIndex) return false
-        cursor++
+    fun advance(accept: (Int) -> Boolean = { true }): Boolean {
+        val next = (cursor + 1..ranked.lastIndex).firstOrNull { accept(ranked[it]) } ?: return false
+        cursor = next
         return true
     }
 }

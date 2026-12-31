@@ -5,6 +5,7 @@ data class ChannelGroup(val key: String, val name: String, val items: List<Chann
         const val ALL = "all"
         const val FAVORITES = "favorites"
         const val RECENT = "recent"
+        const val PLAYABLE = "playable"
         const val TELECOM = "telecom"
 
         private val number = Regex("""^CCTV[- ]?(\d{1,2})(?!\d)""", RegexOption.IGNORE_CASE)
@@ -12,7 +13,7 @@ data class ChannelGroup(val key: String, val name: String, val items: List<Chann
         private val satellite = setOf("卫视", "卫视频道", "卫视台")
 
         fun build(channels: List<Channel>, stars: Set<String>, telecom: List<Channel>,
-                  recent: List<String> = emptyList()) = buildList {
+                  recent: List<String> = emptyList(), playable: List<Channel> = emptyList()) = buildList {
             fun section(id: String, name: String, rows: List<Channel>) {
                 if (rows.isNotEmpty()) add(ChannelGroup(id, name, rows))
             }
@@ -28,6 +29,7 @@ data class ChannelGroup(val key: String, val name: String, val items: List<Chann
                 val byId = channels.associateBy { it.id }
                 section(RECENT, "最近观看", recent.mapNotNull(byId::get))
             }
+            section(PLAYABLE, "近期可播", playable)
             section(FAVORITES, "我的收藏", channels.filter { it.id in stars })
             channels.groupBy(Channel::group).forEach { (name, rows) ->
                 if (name !in central && name !in satellite) section("group/$name", name, rows)

@@ -18,9 +18,16 @@ data class Subscription(
     fun needsRefresh(now: Long) = url.isNotBlank() && now - updatedAt >= 6 * 60 * 60 * 1000L
 }
 
+internal class ShrunkPlaylist : IOException()
+
 /** Network I/O stays outside the process-wide lock used by readers and writers of each AtomicFile. */
-class SubscriptionStore(private val context: Context, private val online: Boolean = false) {
-    private val filename = if (online) "community.cache" else "playlist.cache"
+class SubscriptionStore(private val context: Context, private val online: Boolean = false, slot: Int = 0) {
+    // Slot zero keeps the 2.3 file (including its AtomicFile backup) in place.
+    private val filename = when {
+        online -> "community.cache"
+        slot == 0 -> "playlist.cache"
+        else -> "playlist-$slot.cache"
+    }
     private val cache = AtomicFile(File(context.filesDir, filename))
     private val lock = if (online) communityLock else personalLock
 
@@ -32,11 +39,11 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
     private fun parse(text: String, url: String) =
         if (online) Catalog.online(text) else Playlist.parse(text, url, multicast = url.isEmpty())
 
-    fun refreshCommunity(): Subscription {
+    fun refreshCommunity(previous: Subscription): Subscription {
         check(online)
         for (address in Catalog.mirrors) {
             try {
-                return fetch(address)
+                return fetch(address, previous)
             } catch (_: IOException) {
                 // Try the other HTTPS endpoint.
             } catch (_: IllegalArgumentException) {
@@ -68,7 +75,7 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
         return replace(stream.use { boundedText(it) }, "")
     }
 
-    fun fetch(url: String): Subscription {
+    fun fetch(url: String, previous: Subscription? = null, valid: () -> Boolean = { true }): Subscription {
         require(Playlist.isHttpUrl(url))
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
@@ -78,7 +85,7 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
             connection.setRequestProperty("Accept", "application/x-mpegURL, text/plain, */*")
             if (connection.responseCode != 200) throw IOException()
             val body = connection.inputStream.use { boundedText(it) }
-            return replace(body, url)
+            return replace(body, url, previous, valid)
         } finally {
             connection.disconnect()
         }
@@ -92,7 +99,8 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
         while (true) {
             val count = stream.read(buffer)
             if (count < 0) break
-            if (out.size() + count > max || System.nanoTime() - start > 30_000_000_000L) {
+            if (Thread.currentThread().isInterrupted || out.size() + count > max ||
+                System.nanoTime() - start > 30_000_000_000L) {
                 throw IOException()
             }
             out.write(buffer, 0, count)
@@ -100,12 +108,19 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
         return out.toString("UTF-8")
     }
 
-    private fun replace(text: String, url: String): Subscription {
+    private fun replace(text: String, url: String, previous: Subscription? = null,
+                        valid: () -> Boolean = { true }): Subscription {
         val channels = parse(text, url)
         require(channels.isNotEmpty())
+        if (previous != null && (online || url == previous.url) && previous.channels.size >= 10) {
+            val before = previous.channels.distinctBy { it.id }.size
+            if (before >= 10 && channels.distinctBy { it.id }.size * 2 <= before) throw ShrunkPlaylist()
+        }
         val result = Subscription(channels, url, System.currentTimeMillis())
         val bytes = "${result.updatedAt}\n$url\n$text".toByteArray()
         synchronized(lock) {
+            // A cancelled refresh must not resurrect a removed/replaced subscription.
+            if (!valid()) throw IOException("Cancelled")
             val output = cache.startWrite()
             try {
                 output.write(bytes)

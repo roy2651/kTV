@@ -202,4 +202,39 @@ class LivePlayerTest {
             player.release()
         }
     }
+
+    @Test fun conservativeModeStopsAfterFirstErrorWithoutChangingResolutionCap() {
+        val history = RouteHistory(RuntimeEnvironment.getApplication())
+        history.highBitrate = true
+        history.compatible = true
+        withPlayer { player, engine ->
+            player.tune(channel, immediate = true)
+            assertFalse(engine.trackSelectionParameters.forceHighestSupportedBitrate)
+            assertEquals(Int.MAX_VALUE, engine.trackSelectionParameters.maxVideoHeight)
+            player.onPlayerError(PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+            assertTrue(player.failed)
+            assertEquals(0, player.index)
+            player.tune(channel, immediate = true, manual = 1)
+            assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+        }
+    }
+
+    @Test fun atMostThreeActualOpensAndNoAutomaticRetryOfIsolatedAddress() = withPlayer { player, engine ->
+        val list = channel.copy(routes = List(6) { "http://127.0.0.1:1/test$it.m3u8" })
+        player.tune(list, immediate = true)
+        repeat(3) { player.onPlayerError(PlaybackException("network", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)) }
+        assertTrue(player.failed)
+        assertEquals(2, player.index)
+        player.tune(channel, true)
+        player.onPlayerError(PlaybackException("video", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+        val alias = channel.copy(name = "另一个频道")
+        player.tune(alias, true)
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+        player.onPlayerError(PlaybackException("network", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+        assertTrue(player.failed)
+        assertEquals(1, player.index)
+        player.tune(alias, true, 0)
+        player.onRenderedFirstFrame()
+        assertFalse(RouteHistory(RuntimeEnvironment.getApplication()).isolated(one))
+    }
 }

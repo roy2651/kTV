@@ -72,4 +72,63 @@ class RouteHistoryTest {
             channel.copy(name = "CCTV-1", routes = listOf(lan)), channel.copy(name = "其他", routes = listOf(lan)))
         assertEquals(listOf("CCTV-1", "江苏卫视"), HomeProbe.targets(candidates).map { it.name })
     }
+
+    @Test fun remembersFiveIndependentAttemptsAndExtendsCooldown() {
+        var now = 15_000L
+        val h = RouteHistory(app) { now }
+        h.mode = RouteMode.IPTV
+        repeat(4) { h.record(lan, Outcome.STABLE, 120, 2160) }
+        h.record(lan, Outcome.FRAME)
+        h.record(lan, Outcome.STALL, newAttempt = false)
+        h.record(lan, Outcome.INPUT, newAttempt = false)
+        assertTrue(h.describe(lan).contains("4/5"))
+        h.record(lan, Outcome.TIMEOUT)
+        val loaded = RouteHistory(app) { now }
+        assertTrue(loaded.describe(lan).contains("3/5"))
+        now += 121_000
+        assertEquals(0, loaded.order(channel).index)
+        assertEquals(1, loaded.order(channel, manual = 1).index)
+        now += 480_000
+        assertEquals(1, loaded.order(channel).index)
+    }
+
+    @Test fun failuresInfluenceNextSelectionEvenAfterOneGoodFrame() {
+        val h = RouteHistory(app)
+        repeat(3) { h.record(http, Outcome.TIMEOUT) }
+        h.record(http, Outcome.FRAME, 20)
+        h.record(lan, Outcome.FRAME, 350)
+        assertEquals(1, h.order(channel).index)
+        assertTrue(h.playable(channel))
+        h.record(lan, Outcome.OUTPUT)
+        h.record(http, Outcome.INPUT)
+        assertFalse(h.playable(channel))
+        assertEquals(1, h.order(channel, 1).index)
+        assertFalse(h.failures(listOf(channel)).joinToString().contains("private"))
+        assertEquals(2, h.failures(listOf(channel)).size)
+    }
+
+    @Test fun oldMeasurementSurvivesUpgradeAndExpiry() {
+        var now = 1000L
+        val h = RouteHistory(app) { now }
+        h.record(http, Outcome.FRAME, 123)
+        val db = app.getSharedPreferences("routeHistory", Context.MODE_PRIVATE)
+        db.edit().putString(db.all.keys.single(), "1000,STABLE,151,2160,0").apply()
+        val upgraded = RouteHistory(app) { now }
+        assertEquals(151L, upgraded.lookup(http)?.firstMs)
+        assertTrue(upgraded.playable(channel))
+        now += 8 * 24 * 3600 * 1000L
+        assertFalse(upgraded.playable(channel))
+    }
+
+    @Test fun networkFailureOnExplicitRetryDoesNotRemoveDecoderIsolation() {
+        val h = RouteHistory(app)
+        h.record(http, Outcome.OUTPUT)
+        repeat(6) { h.record(http, Outcome.TIMEOUT) }
+        val afterRestart = RouteHistory(app)
+        assertTrue(afterRestart.isolated(http))
+        assertEquals(1, afterRestart.order(channel).index)
+        assertEquals(0, afterRestart.order(channel, 0).index)
+        afterRestart.record(http, Outcome.FRAME)
+        assertFalse(afterRestart.isolated(http))
+    }
 }

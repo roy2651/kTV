@@ -14,7 +14,9 @@ internal class PlaybackPanel(
     private val menu: SidePanel,
     private val history: RouteHistory,
     private val player: () -> LivePlayer?,
-    private val back: () -> Unit
+    private val back: () -> Unit,
+    private val stop: () -> Unit,
+    private val channels: () -> List<Channel>
 ) {
     private val prefs = context.getSharedPreferences("viewing", Context.MODE_PRIVATE)
     private val probe = HomeProbe(context)
@@ -33,10 +35,17 @@ internal class PlaybackPanel(
     }
 
     fun settings(selected: Int = 0) {
-        val quality = if (history.highBitrate) "高码率优先" else "自动适应"
-        val start = if (prefs.getBoolean("browseFirst", false)) "先浏览" else "自动播放"
+        val quality = if (history.preferQuality) "高码率优先" else "自动适应"
+        val start = if (history.compatible || prefs.getBoolean("browseFirst", false)) "先浏览" else "自动播放"
+        val compatibility = if (history.compatible) "开" else "关"
         menu.show(title(), listOf("画质  ·  $quality", "选线  ·  ${history.mode.label}",
-            "启动  ·  $start"), selected, back, onLeave = { showingSettings = false }) { i ->
+            "启动  ·  $start", "投影兼容模式  ·  $compatibility", "最近播放故障"), selected, back, onLeave = { showingSettings = false }) { i ->
+            if (history.compatible && (i == 0 || i == 2)) {
+                val resume = { settings(i) }
+                menu.show("兼容模式下先浏览、自动适应画质。\n关闭兼容模式后可调整。", listOf("返回播放设置"),
+                    back = resume) { resume() }
+                return@show
+            }
             when (i) {
                 0 -> choose("画质  ·  按设备解码能力选轨\n高码率更耗带宽，卡顿时可改回自动。",
                     listOf("自动适应", "高码率优先"), if (history.highBitrate) 1 else 0, i) {
@@ -50,6 +59,19 @@ internal class PlaybackPanel(
                 2 -> choose("启动  ·  下次进入时生效\n先浏览时，选中频道按确定才开始播放。",
                     listOf("自动播放", "先浏览"), if (prefs.getBoolean("browseFirst", false)) 1 else 0, i) {
                     prefs.edit { putBoolean("browseFirst", it == 1) }
+                }
+                3 -> choose("投影兼容模式  ·  开启后停止当前播放\n先浏览，自动适应画质，不自动换线。",
+                    listOf("关闭", "开启"), if (history.compatible) 1 else 0, i) {
+                    if (history.compatible != (it == 1)) {
+                        history.compatible = it == 1
+                        if (history.compatible) stop() else player()?.applyQuality()
+                    }
+                }
+                4 -> {
+                    val resume = { settings(i) }
+                    val rows = history.failures(channels())
+                    menu.show("近 7 天  ·  每条线路最近一次故障\n仅显示当前清单，按确定返回",
+                        rows.ifEmpty { listOf("暂无故障记录") }, back = resume) { resume() }
                 }
             }
         }

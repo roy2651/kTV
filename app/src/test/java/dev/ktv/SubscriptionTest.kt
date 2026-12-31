@@ -76,4 +76,34 @@ class SubscriptionTest {
             assertEquals(updated, online.read())
         }
     }
+
+    @Test fun cancelledRefreshCannotWriteOverAnotherSlotOrBringBackDeletedData() {
+        val app = RuntimeEnvironment.getApplication()
+        val legacy = SubscriptionStore(app)
+        val other = SubscriptionStore(app, slot = 1)
+        respond(listOf("旧版,http://localhost/old", "新增,http://localhost/new", "过时,http://localhost/late")) { url ->
+            val keep = legacy.fetch(url)
+            val second = other.fetch(url)
+            other.clear()
+            assertThrows(java.io.IOException::class.java) { other.fetch(url, second) { false } }
+            assertTrue(other.read().channels.isEmpty())
+            assertEquals(keep, legacy.read())
+        }
+    }
+
+    @Test fun protectAgainstShrinkageAcrossCommunityMirrorsAndPersonalRefreshes() {
+        val app = RuntimeEnvironment.getApplication()
+        fun stations(n: Int) = "卫视频道,#genre#\n" +
+            (1..n).joinToString("\n") { "频道$it,https://example.org/$it.m3u8" }
+        for (online in listOf(true, false)) {
+            val store = SubscriptionStore(app, online)
+            respond(listOf(stations(20), stations(10), stations(11))) { url ->
+                val previous = store.fetch(url)
+                val cached = if (online) previous.copy(url = "https://other.example.org") else previous
+                assertThrows(dev.ktv.data.ShrunkPlaylist::class.java) { store.fetch(url, cached) }
+                assertEquals(previous, store.read())
+                assertEquals(11, store.fetch(url, previous).channels.size)
+            }
+        }
+    }
 }

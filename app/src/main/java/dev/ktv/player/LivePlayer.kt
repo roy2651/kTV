@@ -72,7 +72,7 @@ internal class LivePlayer(
         setParameters(buildUponParameters()
             .clearViewportSizeConstraints()
             .clearVideoSizeConstraints()
-            .setForceHighestSupportedBitrate(history.highBitrate)
+            .setForceHighestSupportedBitrate(history.preferQuality)
             .setExceedRendererCapabilitiesIfNecessary(false))
     }
     // Goldfish AVC retains the old crop rectangle after a resolution switch. Let Media3
@@ -98,6 +98,10 @@ internal class LivePlayer(
     private val timeout = Runnable { failOver(Outcome.TIMEOUT) }
     private val start = Runnable { play() }
     private val attempted = mutableSetOf<String>()
+    private var opened = 0
+    private var recordedAttempt = false
+    private var firstDeadline = 0L
+    private var tuneDeadline = 0L
     private var pending = false
     private var retryOnResume = false
     private var blocked = false
@@ -136,8 +140,10 @@ internal class LivePlayer(
         channel = next
         routes = history.order(next, manual)
         attempted.clear()
+        opened = 0
+        tuneDeadline = 0L
         // A feed refresh or a new Activity must not re-open a failed codec unattended.
-        blocked = manual == null && prefs.getBoolean("blocked/${next.id}", false)
+        blocked = manual == null && (prefs.getBoolean("blocked/${next.id}", false) || history.isolated(url))
         retryOnResume = keepPaused && !blocked
         failed = blocked
         hasFrame = false
@@ -148,11 +154,11 @@ internal class LivePlayer(
         }
         update()
         if (!pending) return
-        if (immediate) play() else handler.postDelayed(start, 160)
+        if (immediate) play() else handler.postDelayed(start, if (history.compatible) 400 else 160)
     }
 
     fun applyQuality() {
-        selector.setParameters(selector.buildUponParameters().setForceHighestSupportedBitrate(history.highBitrate))
+        selector.setParameters(selector.buildUponParameters().setForceHighestSupportedBitrate(history.preferQuality))
     }
 
     val formatInfo: String get() {
@@ -169,7 +175,9 @@ internal class LivePlayer(
 
     private fun record(outcome: Outcome) {
         if (channel != null && channel != sample) {
-            history.record(url, outcome, firstMs, if (hasFrame) engine.videoSize.height else 0, stalls)
+            history.record(url, outcome, firstMs, if (hasFrame) engine.videoSize.height else 0, stalls,
+                newAttempt = !recordedAttempt)
+            recordedAttempt = true
         }
     }
 
@@ -199,6 +207,7 @@ internal class LivePlayer(
         // Walk unsupported routes iteratively, even for a long imported playlist.
         while (true) {
             startedAt = SystemClock.elapsedRealtime()
+            recordedAttempt = false
             attempted.add(url)
             val item = MediaItem.Builder().setUri(url)
             if (entry.hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -210,6 +219,8 @@ internal class LivePlayer(
                 if (!advanceOrStop()) return
                 continue
             }
+            opened++
+            firstDeadline = 0L
             engine.setMediaSource(media)
             break
         }
@@ -222,7 +233,21 @@ internal class LivePlayer(
     private fun watch() {
         handler.removeCallbacks(timeout)
         if (!engine.playWhenReady || engine.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
-        handler.postDelayed(timeout, 7000)
+        if (hasFrame) {
+            handler.postDelayed(timeout, 7000)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (tuneDeadline == 0L) tuneDeadline = now + TUNE_BUDGET
+        if (firstDeadline == 0L) {
+            val allowance = when {
+                history.compatible || channel?.routes?.size == 1 -> 7000L
+                opened == 1 -> 5500L
+                else -> 4250L
+            }
+            firstDeadline = minOf(tuneDeadline, now + allowance)
+        }
+        handler.postDelayed(timeout, (firstDeadline - now).coerceAtLeast(0L))
     }
 
     private fun failOver(reason: Outcome = Outcome.INPUT) {
@@ -233,9 +258,16 @@ internal class LivePlayer(
 
     private fun advanceOrStop(reason: Outcome = Outcome.INPUT): Boolean {
         record(reason)
-        while (attempted.size < MAX_ATTEMPTS && routes.advance()) {
-            if (url !in attempted) return true
+        if (history.compatible || opened >= MAX_OPENS ||
+            (tuneDeadline != 0L && SystemClock.elapsedRealtime() >= tuneDeadline)) {
+            stopFailed()
+            return false
         }
+        val entry = channel ?: return false
+        if (attempted.size < MAX_ATTEMPTS && routes.advance { index ->
+                val next = entry.routes[index]
+                next !in attempted && !history.isolated(next)
+            }) return true
         stopFailed()
         return false
     }
@@ -275,7 +307,8 @@ internal class LivePlayer(
             update()
             return
         }
-        if (hasFrame && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+        if (!history.compatible && opened < MAX_OPENS && hasFrame &&
+            error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             // Reload at the live edge once. Until a new frame arrives, errors use normal failover.
             play()
         } else failOver()
@@ -296,6 +329,8 @@ internal class LivePlayer(
     override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
         if (failed || pending || channel == null || retryOnResume) return
         if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            firstDeadline = 0L
+            tuneDeadline = 0L
             handler.removeCallbacks(timeout)
             handler.removeCallbacks(markStall)
         } else if (!hasFrame || engine.playbackState == Player.STATE_BUFFERING) watch()
@@ -330,6 +365,7 @@ internal class LivePlayer(
         if (engine.playbackState == Player.STATE_READY) handler.removeCallbacks(timeout)
         if (hasFrame) return
         hasFrame = true
+        tuneDeadline = 0L
         firstMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
         record(Outcome.FRAME)
         watchStability()
@@ -356,6 +392,7 @@ internal class LivePlayer(
         blocked -> "播放异常，已停止  ·  确定重试或换台"
         failed && channel?.multicastOnly == true ->
             "未收到可播放的组播信号\n请检查 IPTV 网络  ·  确定重试"
+        failed && history.compatible -> "兼容模式已停止  ·  确定重试或手动换线"
         failed -> "线路暂不可用  ·  确定重试"
         pending -> "正在选台…"
         ended -> "播放结束  ·  确定重播"
@@ -401,6 +438,8 @@ internal class LivePlayer(
 
     companion object {
         private const val MAX_ATTEMPTS = 8
+        private const val MAX_OPENS = 3
+        private const val TUNE_BUDGET = 14_000L
         val sample = Channel("播放测试", "本地", listOf("asset:///check.mp4"))
         // Remember the address across list reordering without copying credentials to preferences.
         private fun fingerprint(url: String) = url.hashCode().toString()

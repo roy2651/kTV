@@ -27,6 +27,7 @@ import dev.ktv.ui.GroupAdapter
 import dev.ktv.ui.ChannelLogos
 import dev.ktv.ui.GuidePanel
 import dev.ktv.ui.SidePanel
+import dev.ktv.ui.SubscriptionPanel
 
 class MainActivity : ComponentActivity() {
     private lateinit var ui: HomeBinding
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var sources: Sources
     private lateinit var menu: SidePanel
     private lateinit var playbackPanel: PlaybackPanel
+    private val subscriptions by lazy { SubscriptionPanel(ui, menu, sources, ::manage, ::pickFile) }
     private val recent by lazy { RecentlyWatched(prefs) }
     private val guides by lazy { GuideStore(this, ::refreshGuide) }
     private val logos by lazy { ChannelLogos(this) }
@@ -99,13 +101,13 @@ class MainActivity : ComponentActivity() {
             returnToChannels()
             render()
         }
-        playbackPanel = PlaybackPanel(this, menu, history, { player }, ::manage)
+        playbackPanel = PlaybackPanel(this, menu, history, { player }, ::manage, ::browseOnly) { channels }
         guidePanel = GuidePanel(ui, menu, guides, prefs, { sources.mode }, ::manage,
             ::clearRecent, ::configureLogos)
         list.logos = logos
         peek.logos = logos
         interrupted = prefs.getBoolean("playerActive", false)
-        waiting = interrupted || prefs.getBoolean("browseFirst", false) || state?.getBoolean("waiting") == true
+        waiting = interrupted || history.compatible || prefs.getBoolean("browseFirst", false) || state?.getBoolean("waiting") == true
         savedId = (state?.getString("current") ?: prefs.getString("lastChannel", null))
             ?.let(Catalog::canonicalId)
         pausedId = state?.getString("paused")
@@ -235,10 +237,17 @@ class MainActivity : ComponentActivity() {
         logos.allow(emptySet())
         sources.stop()
         stopPlayer()
-        if (prefs.getBoolean("browseFirst", false)) {
+        if (history.compatible || prefs.getBoolean("browseFirst", false)) {
             waiting = true
             if (fullscreen) leaveFullscreen()
         }
+    }
+
+    private fun browseOnly() {
+        waiting = true
+        stopPlayer()
+        pausedId = null
+        render()
     }
 
     private fun startPlayer(): LivePlayer {
@@ -395,7 +404,7 @@ class MainActivity : ComponentActivity() {
             if (focus == ui.stars || focus == ui.manage) {
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_UP -> ui.stars.requestFocus()
-                    KeyEvent.KEYCODE_DPAD_DOWN -> if (focus == ui.stars) ui.manage.requestFocus() else browse(0)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> if (focus == ui.stars) ui.manage.requestFocus() else beginBrowse(ChannelGroup.ALL)
                     KeyEvent.KEYCODE_DPAD_RIGHT -> focus.performClick()
                     KeyEvent.KEYCODE_DPAD_LEFT -> Unit
                     else -> return false
@@ -448,7 +457,7 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_DPAD_LEFT -> when (focus) {
                     ui.channels -> {
                         if (categories.active == ChannelGroup.FAVORITES) ui.stars.requestFocus()
-                        else browse(sections.indexOfFirst { it.key == categories.active })
+                        else beginBrowse(categories.active)
                         return true
                     }
                     ui.star -> return ui.route.requestFocus()
@@ -535,8 +544,14 @@ class MainActivity : ComponentActivity() {
         if (categories.active == ChannelGroup.RECENT) openSection(ChannelGroup.ALL, current?.id)
     }
 
+    private var lastSectionRevision = -1L
+    private var sectionTime = 0L
+
     private fun refreshSections() {
-        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork, recent.ids)
+        lastSectionRevision = history.revision
+        sectionTime = System.currentTimeMillis()
+        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork, recent.ids,
+            channels.filter(history::playable))
         favorites = groups.find { it.key == ChannelGroup.FAVORITES }
         categories.items = groups.filterNot { it.key == ChannelGroup.FAVORITES }
         categories.notifyDataSetChanged()
@@ -556,6 +571,14 @@ class MainActivity : ComponentActivity() {
     }
 
     // Wait for Right/OK before tuning. The channel column can show a different group in the meantime.
+    private fun beginBrowse(key: String) {
+        // A snapshot when leaving the channel column prevents a late failure moving the cursor.
+        if (history.revision != lastSectionRevision || System.currentTimeMillis() - sectionTime !in 0..59_999L) {
+            refreshSections()
+        }
+        browse(sections.indexOfFirst { it.key == key }.coerceAtLeast(0))
+    }
+
     private fun browse(index: Int) {
         val section = sections.getOrNull(index) ?: return
         if (browsing == null) {
@@ -581,9 +604,13 @@ class MainActivity : ComponentActivity() {
         if (browsing == null) return
         browsing = null
         ui.channels.adapter = list
-        sectionFor(categories.active)?.let { section ->
+        val section = sectionFor(categories.active)
+        if (section != null) {
             positionGroup(sections.indexOf(section))
             ui.channelHeading.text = getString(R.string.group_title, section.name)
+        } else if (categories.active == ChannelGroup.PLAYABLE) {
+            // The last working route may have failed while the user browsed other groups.
+            ui.channelHeading.text = getString(R.string.group_title, "近期可播")
         }
         returnToChannels()
         channelTopBeforeBrowse?.let { ui.channels.setSelectionFromTop(list.highlighted, it) }
@@ -681,6 +708,7 @@ class MainActivity : ComponentActivity() {
         ui.video.keepScreenOn = engine?.hasFrame == true && !engine.paused
         ui.message.text = engine?.status() ?: when {
             interrupted -> "上次播放未正常结束\n已暂停自动播放  ·  确定播放"
+            waiting && history.compatible -> "投影兼容模式  ·  确定播放"
             waiting -> "正在浏览频道  ·  确定播放"
             else -> ""
         }
@@ -716,7 +744,7 @@ class MainActivity : ComponentActivity() {
         val entry = current ?: return
         val options = entry.routes.mapIndexed { i, address ->
             val host = if (Playlist.isMulticast(address)) "IPTV" else address.toUri().host.orEmpty()
-            val result = history.lookup(address)?.describe() ?: "未测试"
+            val result = history.describe(address)
             "${i + 1}   $result   $host"
         }
         menu.show("${entry.name}  ·  ${history.mode.label}", options, player?.index ?: history.order(entry).index) { i ->
@@ -739,21 +767,18 @@ class MainActivity : ComponentActivity() {
         if (browsing != null) cancelBrowse()
         val options = mutableListOf<Pair<String, () -> Unit>>()
         options.add("频道来源  ·  ${sources.mode.label}" to ::chooseSources)
-        options.add("播放设置  ·  画质、选线与启动" to { playbackPanel.settings() })
+        options.add("播放设置  ·  画质、选线与兼容模式" to { playbackPanel.settings() })
         if (sources.homeNetwork.isNotEmpty()) {
             options.add("家庭 IPTV 检测" to {
-                playbackPanel.diagnose(sources.homeNetwork) {
-                    waiting = true
-                    stopPlayer()
-                    render()
-                }
+                playbackPanel.diagnose(sources.homeNetwork, ::browseOnly)
             })
         }
-        if (sources.mode == Sources.Mode.ALL || sources.mode == Sources.Mode.PERSONAL && sources.personal.url.isNotBlank()) {
+        if (sources.canUpdate) {
             options.add("立即更新" to { menu.close(); sources.refresh(manual = true) })
         }
         options.add("节目单、台标与最近观看" to guidePanel::openSettings)
-        options.add("输入订阅网址" to ::editAddress)
+        options.add("我的订阅  ·  ${sources.subscriptions.size} / ${Sources.LIMIT}" to { subscriptions.show() })
+        options.add("输入订阅网址" to { subscriptions.address() })
         options.add("导入本地 M3U / TXT 文件" to { menu.close(); pickFile() })
         options.add("播放本地测试片" to playSample@{
             menu.close()
@@ -762,14 +787,13 @@ class MainActivity : ComponentActivity() {
             startPlayer().tune(LivePlayer.sample, immediate = true)
             setFullscreen(true)
         })
-        if (sources.personal.channels.isNotEmpty()) options.add("删除个人订阅" to ::confirmDelete)
         menu.show("播放源  ·  清单中有 ${channels.size} 个频道", options.map { it.first }) { i ->
             options[i].second()
         }
     }
 
     private fun chooseSources() {
-        val modes = Sources.Mode.entries.filter { it != Sources.Mode.PERSONAL || sources.personal.channels.isNotEmpty() }
+        val modes = Sources.Mode.entries.filter { it != Sources.Mode.PERSONAL || sources.hasPersonal }
         val labels = modes.map {
             val mark = if (it == sources.mode) "✓  " else ""
             mark + it.label
@@ -777,21 +801,6 @@ class MainActivity : ComponentActivity() {
         menu.show("频道来源", labels, modes.indexOf(sources.mode), back = ::manage) { i ->
             menu.close()
             if (modes[i] != sources.mode) sources.choose(modes[i])
-        }
-    }
-
-    private fun editAddress() {
-        menu.show("输入可信的 M3U、TXT 或 HLS 网址。导入后替换个人订阅。", listOf("导入", "取消"),
-            back = ::manage, address = sources.personal.url) { i ->
-            if (i == 1) return@show manage()
-            val address = ui.panel.address.text.toString().trim()
-            if (!Playlist.isHttpUrl(address)) {
-                ui.panel.heading.setText(R.string.address_error)
-                ui.panel.address.requestFocus()
-            } else {
-                menu.close()
-                sources.edit { fetch(address) }
-            }
         }
     }
 
@@ -805,11 +814,7 @@ class MainActivity : ComponentActivity() {
         // After process recreation the picker can return before the previous subscription is read.
         if (!sources.loaded || !foreground || isFinishing || exit.root.isVisible) return
         pendingDocument = null
-        if (sources.personal.channels.isEmpty()) importSelection(uri)
-        else menu.show("替换个人订阅？新文件解析成功后会替换原清单及自动更新地址。", listOf("取消", "替换")) { i ->
-            menu.close()
-            if (i == 1) importSelection(uri)
-        }
+        subscriptions.importFile(uri)
     }
 
     private fun pickFile() {
@@ -817,15 +822,6 @@ class MainActivity : ComponentActivity() {
             documents.launch(arrayOf("*/*"))
         } catch (_: ActivityNotFoundException) {
             notifyUser("系统没有文件选择器，请用订阅网址导入")
-        }
-    }
-
-    private fun importSelection(uri: Uri) = sources.edit { importFile(uri) }
-
-    private fun confirmDelete() {
-        menu.show("删除个人订阅？内置清单和收藏会保留。", listOf("取消", "删除"), back = ::manage) { i ->
-            menu.close()
-            if (i == 1) sources.edit { clear() }
         }
     }
 

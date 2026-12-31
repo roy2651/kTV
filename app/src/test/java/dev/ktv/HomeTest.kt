@@ -236,7 +236,7 @@ class HomeTest {
     @Test fun returningFromPickerWaitsForExistingSubscriptionBeforeConfirming() {
         val state = Bundle().apply { putString("pendingDocument", "content://test/playlist") }
         withHome(state) { activity ->
-            assertTrue(activity.findViewById<TextView>(R.id.heading).text.startsWith("替换个人订阅？"))
+            assertTrue(activity.findViewById<TextView>(R.id.heading).text.startsWith("导入本地文件"))
             assertNull(ShadowAlertDialog.getLatestAlertDialog())
             activity.onBackPressedDispatcher.onBackPressed()
             assertEquals(3, activity.findViewById<ListView>(R.id.channels).count)
@@ -619,6 +619,91 @@ class HomeTest {
             assertEquals(3, channels.count)
             assertTrue(channels.hasFocus())
             assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
+            assertNull(activity.findViewById<PlayerView>(R.id.video).player)
+        }
+    }
+
+    @Test fun compatibilityStopsPlaybackUntilConfirmedAndRestoresSavedQuality() = withHome { activity ->
+        val prefs = activity.getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("highBitrate", true).apply()
+        val video = activity.findViewById<PlayerView>(R.id.video)
+        fun choose(label: String) {
+            val rows = activity.findViewById<ListView>(R.id.options)
+            val row = (0 until rows.count).first { rows.getItemAtPosition(it).toString().startsWith(label) }
+            rows.performItemClick(null, row, row.toLong())
+            settle()
+        }
+        key(activity, KeyEvent.KEYCODE_MENU)
+        settle()
+        choose("播放设置")
+        choose("投影兼容模式")
+        choose("开启")
+        assertNull(video.player)
+        assertFalse(prefs.contains("playerActive"))
+        assertTrue(prefs.getBoolean("compatible", false))
+        assertTrue(prefs.getBoolean("highBitrate", false))
+        repeat(2) { activity.onBackPressedDispatcher.onBackPressed(); settle() }
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        settle()
+        assertNull(video.player)
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        settle()
+        assertFalse(requireNotNull(video.player).trackSelectionParameters.forceHighestSupportedBitrate)
+        controller.pause().resume()
+        settle()
+        assertNull(video.player)
+        assertTrue(activity.findViewById<View>(R.id.channels).isShown)
+        key(activity, KeyEvent.KEYCODE_MENU)
+        settle()
+        choose("播放设置")
+        choose("投影兼容模式")
+        choose("关闭")
+        assertTrue(dev.ktv.player.RouteHistory(activity).preferQuality)
+        assertNull(video.player)
+    }
+
+    @Test fun subscriptionManagerDoesNotExposePrivatePathOrDeleteOnCancel() {
+        val app = RuntimeEnvironment.getApplication()
+        File(app.filesDir, "playlist-1.cache").writeText(
+            "${System.currentTimeMillis()}\nhttps://example.org/private?token=secret\n新增,http://localhost/new")
+        withHome { activity ->
+            val rows = activity.findViewById<ListView>(R.id.options)
+            fun choose(label: String) {
+                val row = (0 until rows.count).first { rows.getItemAtPosition(it).toString().contains(label) }
+                rows.performItemClick(null, row, row.toLong())
+                settle()
+            }
+            key(activity, KeyEvent.KEYCODE_MENU)
+            settle()
+            choose("我的订阅  ·")
+            assertTrue(rows.getItemAtPosition(1).toString().contains("example.org"))
+            assertFalse(rows.getItemAtPosition(1).toString().contains("secret"))
+            choose("example.org")
+            choose("删除这一份")
+            assertEquals("取消", rows.selectedItem)
+            choose("取消")
+            choose("停用这一份")
+            assertEquals(3, activity.findViewById<ListView>(R.id.channels).count)
+            assertTrue(File(app.filesDir, "playlist-1.cache").isFile)
+            assertTrue(app.getSharedPreferences("viewing", Context.MODE_PRIVATE).getBoolean("disabledFeed/1", false))
+        }
+    }
+
+    @Test fun playableGroupOnlyUsesSuccessfulCurrentRoutes() {
+        val app = RuntimeEnvironment.getApplication()
+        val history = dev.ktv.player.RouteHistory(app)
+        history.record("http://127.0.0.1:1/two.m3u8", dev.ktv.player.Outcome.TIMEOUT)
+        history.record("http://127.0.0.1:1/backup.m3u8", dev.ktv.player.Outcome.STABLE)
+        history.record("http://127.0.0.1:1/one.m3u8", dev.ktv.player.Outcome.OUTPUT)
+        app.getSharedPreferences("viewing", Context.MODE_PRIVATE).edit().putBoolean("browseFirst", true).apply()
+        withHome { activity ->
+            val groups = activity.findViewById<ListView>(R.id.categories)
+            val rows = (0 until groups.count).map { groups.getItemAtPosition(it) as dev.ktv.data.ChannelGroup }
+            val index = rows.indexOfFirst { it.key == dev.ktv.data.ChannelGroup.PLAYABLE }
+            assertEquals("体育频道", rows[index].items.single().name)
+            groups.performItemClick(null, index, index.toLong())
+            settle()
+            assertEquals(1, activity.findViewById<ListView>(R.id.channels).count)
             assertNull(activity.findViewById<PlayerView>(R.id.video).player)
         }
     }
