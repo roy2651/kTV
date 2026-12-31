@@ -52,7 +52,10 @@
     <string name="category_help">"←  收藏与播放源     ↑ ↓  分类     →  选台     返回  频道"</string>
     <string name="shortcut_help">"↑ ↓  选择     确定 / →  打开     返回  频道"</string>
     <string name="empty_stars">"还没有收藏，回到频道后长按确定即可收藏"</string>
-    <string name="action_help">"← →  选择     确定  操作     返回  频道"</string>
+    <string name="channel_number">%1$02d</string>
+    <string name="schedule">节目单　›</string>
+    <string name="guide_help">"确定  节目单     ↓  线路     返回  频道"</string>
+    <string name="action_help">"↑  节目单     ← →  选择     确定  操作     返回  频道"</string>
     <string name="exit_question">退出 kTV？</string>
     <string name="exit_hint">退出后将停止播放</string>
     <string name="stay">继续观看</string>

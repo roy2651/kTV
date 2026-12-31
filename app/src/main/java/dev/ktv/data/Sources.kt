@@ -21,6 +21,8 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         private set
     private var fixed = emptyList<Channel>()
     private var telecom = emptyList<Channel>()
+    var logoNames: Set<String> = emptySet()
+        private set
     val homeNetwork get() = if (mode == Mode.PERSONAL) emptyList() else telecom
     private var community = Subscription()
     private var fetching = false
@@ -56,6 +58,7 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
                 if (closed) return@post
                 fixed = bundled
                 telecom = local
+                logoNames = (bundled + local).mapTo(mutableSetOf()) { it.id.removePrefix("stream/") }
                 personal = cached
                 community = last
                 if (mode == Mode.PERSONAL && cached.channels.isEmpty()) mode = Mode.FIXED

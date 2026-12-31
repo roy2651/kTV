@@ -562,4 +562,64 @@ class HomeTest {
             assertFalse(prefs.getBoolean("playerActive", false))
         }
     }
+
+    @Test fun guideShortcutAndBackKeepStationAndPlayer() = withHome { activity ->
+        val engine = requireNotNull(activity.findViewById<PlayerView>(R.id.video).player)
+        val station = engine.currentMediaItem
+        val guide = activity.findViewById<View>(R.id.guide)
+        val panel = activity.findViewById<View>(R.id.panel)
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        key(activity, KeyEvent.KEYCODE_DPAD_UP)
+        settle()
+        assertTrue(guide.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        settle()
+        assertTrue(panel.isShown)
+        assertTrue(activity.findViewById<TextView>(R.id.heading).text.contains("暂无节目单"))
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(activity.findViewById<View>(R.id.channels).hasFocus())
+        key(activity, KeyEvent.KEYCODE_GUIDE)
+        settle()
+        assertTrue(panel.isShown)
+        assertSame(engine, activity.findViewById<PlayerView>(R.id.video).player)
+        assertSame(station, engine.currentMediaItem)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    @Test fun browsingRecentAndClearingItPreserveTheSelectedStation() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("viewing", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("browseFirst", true)
+            .putString("recentChannels", """["stream/体育频道","stream/CCTV-5"]""").apply()
+        withHome { activity ->
+            val channels = activity.findViewById<ListView>(R.id.channels)
+            val groups = activity.findViewById<ListView>(R.id.categories)
+            val recent = (0 until groups.count).first {
+                (groups.getItemAtPosition(it) as dev.ktv.data.ChannelGroup).key == dev.ktv.data.ChannelGroup.RECENT
+            }
+            groups.performItemClick(null, recent, recent.toLong())
+            settle()
+            assertEquals(2, channels.count)
+            assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
+            fun choose(label: String) {
+                val options = activity.findViewById<ListView>(R.id.options)
+                val row = (0 until options.count).first { options.getItemAtPosition(it) == label }
+                options.performItemClick(null, row, row.toLong())
+                settle()
+            }
+            key(activity, KeyEvent.KEYCODE_MENU)
+            settle()
+            choose("节目单、台标与最近观看")
+            choose("清空最近观看")
+            choose("取消")
+            assertTrue(prefs.contains("recentChannels"))
+            choose("清空最近观看")
+            choose("清空")
+            assertFalse(prefs.contains("recentChannels"))
+            assertEquals(3, channels.count)
+            assertTrue(channels.hasFocus())
+            assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
+            assertNull(activity.findViewById<PlayerView>(R.id.video).player)
+        }
+    }
 }

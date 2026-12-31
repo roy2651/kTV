@@ -183,4 +183,23 @@ class LivePlayerTest {
         assertEquals(Outcome.INPUT, RouteHistory(app).lookup(one)?.outcome)
         assertNull(RouteHistory(app).lookup(two))
     }
+
+    @Test fun recentWatcherOnlyReceivesFirstFramesFromRealChannels() {
+        val seen = mutableListOf<Channel>()
+        val view = PlayerView(RuntimeEnvironment.getApplication())
+        val player = LivePlayer(view, watched = { seen.add(it) }) {}
+        try {
+            player.tune(channel)
+            player.tune(LivePlayer.sample, immediate = true)
+            player.onRenderedFirstFrame()
+            player.tune(channel, immediate = true)
+            player.onPlayerError(PlaybackException("offline", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+            assertTrue(seen.isEmpty())
+            player.onRenderedFirstFrame()
+            player.onRenderedFirstFrame()
+            assertEquals(listOf(channel), seen)
+        } finally {
+            player.release()
+        }
+    }
 }

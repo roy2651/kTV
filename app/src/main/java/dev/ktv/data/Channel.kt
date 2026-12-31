@@ -3,13 +3,16 @@ package dev.ktv.data
 import java.net.URI
 import java.util.Locale
 
-data class Channel(val name: String, val group: String, val routes: List<String>, val hls: Boolean = false) {
+data class Channel(val name: String, val group: String, val routes: List<String>, val hls: Boolean = false,
+    val guideId: String? = null, val guideName: String? = null) {
     init { require(routes.isNotEmpty()) }
     val id = Catalog.canonicalId("stream/$name")
     val multicastOnly = routes.all { it.startsWith("rtp://") || it.startsWith("udp://") }
 }
 
 object Playlist {
+    private val tvgId = Regex("""\btvg-id\s*=\s*"([^"]{1,160})"""", RegexOption.IGNORE_CASE)
+    private val tvgName = Regex("""\btvg-name\s*=\s*"([^"]{1,160})"""", RegexOption.IGNORE_CASE)
     private val groupTitle = Regex("""\bgroup-title\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
 
     private val groupAddress = Regex("""(?:rtp|udp)://239[.](\d{1,3})[.](\d{1,3})[.](\d{1,3}):(\d{1,5})""")
@@ -59,7 +62,8 @@ object Playlist {
 
         val routes = linkedMapOf<String, LinkedHashSet<String>>()
         val groups = mutableMapOf<String, String>()
-        fun add(name: String, group: String, address: String) {
+        val metadata = mutableMapOf<String, Pair<String?, String?>>()
+        fun add(name: String, group: String, address: String, header: String? = null) {
             if (name.isBlank() || name.length > 120) return
             val route = when {
                 isHttpUrl(address) -> address
@@ -67,10 +71,13 @@ object Playlist {
                 else -> return
             }
             routes.getOrPut(name) { linkedSetOf() }.add(route)
+            if (header != null && name !in metadata) {
+                metadata[name] = tvgId.find(header)?.groupValues?.get(1) to tvgName.find(header)?.groupValues?.get(1)
+            }
             groups.getOrPut(name) { group.take(48).ifBlank { "直播" } }
         }
         var txtGroup = ""
-        var pending: Pair<String, String>? = null
+        var pending: Triple<String, String, String>? = null
         input.lineSequence().map(String::trim).filter(String::isNotEmpty).forEach { line ->
             when {
                 line.startsWith("#EXTINF:", true) -> {
@@ -80,11 +87,11 @@ object Playlist {
                         !quoted && c == ','
                     }
                     val group = groupTitle.find(line)?.groupValues?.get(1).orEmpty()
-                    pending = if (split == -1) null else line.substring(split + 1).trim() to group
+                    pending = if (split == -1) null else Triple(line.substring(split + 1).trim(), group, line.substring(0, split))
                 }
                 line.startsWith('#') -> Unit
                 pending != null -> {
-                    pending?.let { (name, group) -> add(name, group, line) }
+                    pending?.let { (name, group, header) -> add(name, group, line, header) }
                     pending = null
                 }
                 line.startsWith("http", ignoreCase = true) && isHttpUrl(line) -> add(URI(line).host, "直播", line)
@@ -96,6 +103,9 @@ object Playlist {
                 }
             }
         }
-        return routes.map { (name, urls) -> Channel(name, groups.getValue(name), urls.toList()) }
+        return routes.map { (name, urls) ->
+            Channel(name, groups.getValue(name), urls.toList(), guideId = metadata[name]?.first,
+                guideName = metadata[name]?.second)
+        }
     }
 }

@@ -24,6 +24,8 @@ import dev.ktv.player.RouteHistory
 import dev.ktv.ui.PlaybackPanel
 import dev.ktv.ui.ChannelAdapter
 import dev.ktv.ui.GroupAdapter
+import dev.ktv.ui.ChannelLogos
+import dev.ktv.ui.GuidePanel
 import dev.ktv.ui.SidePanel
 
 class MainActivity : ComponentActivity() {
@@ -33,6 +35,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var sources: Sources
     private lateinit var menu: SidePanel
     private lateinit var playbackPanel: PlaybackPanel
+    private val recent by lazy { RecentlyWatched(prefs) }
+    private val guides by lazy { GuideStore(this, ::refreshGuide) }
+    private val logos by lazy { ChannelLogos(this) }
+    private lateinit var guidePanel: GuidePanel
+    private val guideTick = object : Runnable {
+        override fun run() {
+            if (!foreground) return
+            refreshGuide()
+            ui.root.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000)
+        }
+    }
     private val history by lazy { RouteHistory(this) }
     private var foreground = false
     private var waiting = false
@@ -87,6 +100,10 @@ class MainActivity : ComponentActivity() {
             render()
         }
         playbackPanel = PlaybackPanel(this, menu, history, { player }, ::manage)
+        guidePanel = GuidePanel(ui, menu, guides, prefs, { sources.mode }, ::manage,
+            ::clearRecent, ::configureLogos)
+        list.logos = logos
+        peek.logos = logos
         interrupted = prefs.getBoolean("playerActive", false)
         waiting = interrupted || prefs.getBoolean("browseFirst", false) || state?.getBoolean("waiting") == true
         savedId = (state?.getString("current") ?: prefs.getString("lastChannel", null))
@@ -131,15 +148,24 @@ class MainActivity : ComponentActivity() {
             } else openSection(ChannelGroup.FAVORITES, current?.id)
         }
         ui.manage.setOnClickListener { manage() }
+        ui.guide.root.setOnClickListener { showGuide() }
+        ui.guide.root.setOnFocusChangeListener { _, focused ->
+            guidePanel.focus(focused)
+            if (focused) updateHelp()
+        }
         ui.route.setOnClickListener { chooseRoute() }
         ui.star.setOnClickListener { menu.close(); cancelBrowse(); toggleFavorite() }
         ui.video.setOnClickListener { if (fullscreen) player?.toggle() else expand() }
         ui.video.isFocusable = false
-        listOf(ui.channels, ui.stage, ui.categories, ui.stars, ui.manage, ui.route, ui.star)
+        listOf(ui.channels, ui.stage, ui.categories, ui.stars, ui.manage, ui.route, ui.star, ui.guide.root)
             .forEach { it.setOnKeyListener { _, _, event -> remoteKey(event) } }
         sources = Sources(this, { rebuild ->
             if (rebuild) {
                 channels = sources.channels
+                if (foreground) {
+                    configureLogos()
+                    guides.sync(sources.mode)
+                }
                 refreshSections()
                 openSection(categories.active, current?.id ?: savedId, preserveFocus = list.count > 0)
             }
@@ -155,7 +181,7 @@ class MainActivity : ComponentActivity() {
                 if (fullscreen) return leaveFullscreen()
                 if (browsing != null) return cancelBrowse()
                 if (ui.stars.hasFocus() || ui.manage.hasFocus() ||
-                    ui.route.hasFocus() || ui.star.hasFocus()) return returnToChannels()
+                    ui.guide.root.hasFocus() || ui.route.hasFocus() || ui.star.hasFocus()) return returnToChannels()
                 previousFocus = ui.root.findFocus()
                 exit.root.isVisible = true
                 ui.root.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -187,6 +213,11 @@ class MainActivity : ComponentActivity() {
         playing?.let { tuneSelected(it, immediate = true) }
         render()
         if (exit.root.isVisible) exit.continueWatching.requestFocusFromTouch()
+        if (sources.loaded) {
+            configureLogos()
+            guides.sync(sources.mode)
+        }
+        ui.root.post(guideTick)
         sources.start()
         handleDocument()
     }
@@ -199,6 +230,9 @@ class MainActivity : ComponentActivity() {
     private fun releasePlayback() {
         foreground = false
         if (playbackPanel.testing) menu.close()
+        ui.root.removeCallbacks(guideTick)
+        guides.stop()
+        logos.allow(emptySet())
         sources.stop()
         stopPlayer()
         if (prefs.getBoolean("browseFirst", false)) {
@@ -211,7 +245,7 @@ class MainActivity : ComponentActivity() {
         player?.let { return it }
         // Clear only after a clean release. Process death or power loss can also leave this set.
         prefs.edit { putBoolean("playerActive", true) }
-        return LivePlayer(ui.video, history, ::render).also { player = it }
+        return LivePlayer(ui.video, history, ::watched, ::render).also { player = it }
     }
 
     private fun stopPlayer() {
@@ -244,7 +278,7 @@ class MainActivity : ComponentActivity() {
         val pad = padding
         if (full) menu.close()
         fullscreen = full
-        listOf(ui.header, ui.sidebar, ui.channels, ui.strip, ui.footer).forEach {
+        listOf(ui.header, ui.sidebar, ui.channels, ui.guide.root, ui.strip, ui.footer).forEach {
             it.visibility = if (full) View.GONE else View.VISIBLE
         }
         if (full) ui.root.setPadding(0, 0, 0, 0)
@@ -287,8 +321,11 @@ class MainActivity : ComponentActivity() {
     private fun updateInfoText() {
         val entry = playing ?: return
         val engine = player ?: return
+        val programme = guides.guide.current(entry, System.currentTimeMillis())?.let {
+            "    ${Guide.clock(it.start)}  ${it.title.take(26)}"
+        }.orEmpty()
         ui.notice.text = if (sample) "本地测试   ·   720p / 50 fps   ·   左右声道交替"
-            else "${entry.name}   ${engine.formatInfo}    ·    线路 ${engine.index + 1}/${entry.routes.size}\n↑ ↓ 换台    ← 频道    → 换线"
+            else "${entry.name}$programme\n${engine.formatInfo}    ·    线路 ${engine.index + 1}/${entry.routes.size}\n↑ ↓ 换台    ← 频道    → 换线"
     }
 
     private fun showInfo() {
@@ -304,6 +341,7 @@ class MainActivity : ComponentActivity() {
             ui.stars -> if (favorites == null) R.string.empty_stars else R.string.shortcut_help
             ui.manage -> R.string.shortcut_help
             ui.categories -> R.string.category_help
+            ui.guide.root -> R.string.guide_help
             ui.route, ui.star -> R.string.action_help
             else -> R.string.help
         })
@@ -311,6 +349,10 @@ class MainActivity : ComponentActivity() {
 
     private fun remoteKey(event: KeyEvent): Boolean {
         val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_GUIDE) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && sources.loaded) showGuide()
+            return true
+        }
         if (code == KeyEvent.KEYCODE_MENU) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && sources.loaded) {
                 if (fullscreen) leaveFullscreen()
@@ -378,6 +420,16 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            if (focus == ui.guide.root) {
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> returnToChannels()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> ui.route.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_UP -> ui.manage.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
+                    else -> return false
+                }
+                return true
+            }
             val fromList = focus == ui.channels
             val fromActions = focus == ui.route || focus == ui.star
             when (code) {
@@ -387,7 +439,7 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_DPAD_UP -> when {
                     fromList && list.highlighted > 0 -> { moveTo(list.highlighted - 1); return true }
                     fromList -> return ui.stars.requestFocus()
-                    fromActions -> return ui.manage.requestFocus()
+                    fromActions -> return ui.guide.root.requestFocus()
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> when (focus) {
                     ui.channels -> return ui.route.requestFocus()
@@ -435,8 +487,56 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showGuide() {
+        if (fullscreen) leaveFullscreen()
+        if (browsing != null) cancelBrowse()
+        current?.let(guidePanel::schedule)
+    }
+
+    private fun configureLogos() {
+        logos.allow(if (sources.mode == Sources.Mode.ALL && guidePanel.logosEnabled)
+            sources.logoNames else emptySet())
+        refreshGuide()
+    }
+
+    // Refresh metadata in place. A list adapter reset can move the cursor and tune another station.
+    private fun refreshGuide() {
+        if (!foreground) return
+        list.guide = guides.guide
+        peek.guide = guides.guide
+        with(ui.channels) {
+            val visible = adapter as? ChannelAdapter ?: return
+            for (i in 0 until childCount) {
+                visible.updateDetails(ChannelBinding.bind(getChildAt(i)), firstVisiblePosition + i)
+            }
+        }
+        current?.let(guidePanel::render)
+        if (fullscreen && ui.notice.isVisible) updateInfoText()
+    }
+
+    private fun watched(entry: Channel) {
+        if (recent.ids.firstOrNull() == entry.id) return
+        recent.watched(entry)
+        // Keep the open channel list still. Update just the recent group after a successful tune.
+        val index = sections.indexOfFirst { it.key == ChannelGroup.RECENT }
+        if (index < 0) refreshSections() else {
+            val previous = sections[index]
+            val selected = channels.firstOrNull { it.id == entry.id } ?: return
+            val items = (listOf(selected) + previous.items.filterNot { it.id == entry.id }).take(20)
+            categories.items = sections.toMutableList().apply { set(index, previous.copy(items = items)) }
+            categories.notifyDataSetChanged()
+        }
+        browsing?.let { key -> positionGroup(sections.indexOfFirst { it.key == key }) }
+    }
+
+    private fun clearRecent() {
+        recent.clear()
+        refreshSections()
+        if (categories.active == ChannelGroup.RECENT) openSection(ChannelGroup.ALL, current?.id)
+    }
+
     private fun refreshSections() {
-        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork)
+        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork, recent.ids)
         favorites = groups.find { it.key == ChannelGroup.FAVORITES }
         categories.items = groups.filterNot { it.key == ChannelGroup.FAVORITES }
         categories.notifyDataSetChanged()
@@ -508,7 +608,11 @@ class MainActivity : ComponentActivity() {
 
     private fun openSection(key: String, selected: String?, preserveFocus: Boolean = false) {
         val section = sectionFor(key) ?: sections.firstOrNull() ?: return
-        val items = section.items
+        val items = if (preserveFocus && section.key == ChannelGroup.RECENT &&
+            categories.active == ChannelGroup.RECENT) {
+            val oldOrder = list.items.map { it.id }
+            section.items.sortedBy { oldOrder.indexOf(it.id).let { position -> if (position < 0) Int.MAX_VALUE else position } }
+        } else section.items
         val restoreBrowse = browsing.takeIf { preserveFocus && !menu.visible }
         browsing = restoreBrowse
         if (restoreBrowse == null) channelTopBeforeBrowse = null
@@ -566,6 +670,7 @@ class MainActivity : ComponentActivity() {
         val entry = playing ?: return
         val engine = player
         playbackPanel.updateFormat()
+        if (!sample) guidePanel.render(entry)
         if (fullscreen && ui.notice.isVisible) updateInfoText()
         val starred = entry.id in list.stars
         ui.star.text = if (starred) "★  已收藏" else "☆  收藏"
@@ -647,6 +752,7 @@ class MainActivity : ComponentActivity() {
         if (sources.mode == Sources.Mode.ALL || sources.mode == Sources.Mode.PERSONAL && sources.personal.url.isNotBlank()) {
             options.add("立即更新" to { menu.close(); sources.refresh(manual = true) })
         }
+        options.add("节目单、台标与最近观看" to guidePanel::openSettings)
         options.add("输入订阅网址" to ::editAddress)
         options.add("导入本地 M3U / TXT 文件" to { menu.close(); pickFile() })
         options.add("播放本地测试片" to playSample@{

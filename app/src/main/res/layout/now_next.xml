@@ -1,0 +1,25 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="56dp"
+    android:orientation="vertical" android:focusable="true" android:clickable="true"
+    android:background="@drawable/control" android:paddingStart="16dp"
+    android:paddingEnd="16dp" android:gravity="center_vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/now" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:includeFontPadding="false"
+            android:textColor="@color/control_text" android:textStyle="bold"
+            android:maxLines="1" android:textSize="15sp" android:ellipsize="end" />
+        <TextView android:id="@+id/schedule" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginStart="8dp"
+            android:textColor="@color/control_text" android:includeFontPadding="false"
+            android:text="@string/schedule" android:textSize="13sp" />
+    </LinearLayout>
+    <TextView android:id="@+id/upcoming" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:includeFontPadding="false"
+        android:textSize="13sp" android:layout_marginTop="3dp" android:textColor="@color/control_text"
+        android:alpha="0.82" android:maxLines="1" android:ellipsize="end" />
+    <ProgressBar android:id="@+id/progress" android:layout_width="match_parent"
+        style="?android:attr/progressBarStyleHorizontal" android:layout_height="3dp"
+        android:layout_marginTop="4dp" android:max="100" android:progressTint="#C1FC62"
+        android:progressBackgroundTint="#344355" android:importantForAccessibility="no" />
+</LinearLayout>

@@ -5,10 +5,14 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import dev.ktv.R
 import dev.ktv.data.Channel
+import dev.ktv.data.Guide
 import dev.ktv.databinding.ChannelBinding
 
-class ChannelAdapter : BaseAdapter() {
+internal class ChannelAdapter : BaseAdapter() {
+    var logos: ChannelLogos? = null
+    var guide = Guide()
     var items: List<Channel> = emptyList()
     var stars = setOf<String>()
     var highlighted = 0
@@ -22,11 +26,18 @@ class ChannelAdapter : BaseAdapter() {
         val row = convertView?.let { ChannelBinding.bind(it) }
             ?: ChannelBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         val entry = items[position]
-        row.number.text = if (entry.id in stars) "★" else (position + 1).toString().padStart(2, '0')
-        row.name.text = entry.name
-        row.group.text = if (entry.multicastOnly) "组播" else entry.group
+        row.number.text = parent.context.getString(R.string.channel_number, position + 1)
+        row.name.text = if (entry.id in stars) "★  ${entry.name}" else entry.name
+        updateDetails(row, position)
         paint(row, position)
         return row.root
+    }
+
+    fun updateDetails(row: ChannelBinding, position: Int) {
+        val entry = items.getOrNull(position) ?: return
+        logos?.bind(row.logo, entry)
+        val title = guide.current(entry, System.currentTimeMillis())?.title ?: entry.group
+        row.group.text = if (entry.multicastOnly) "组播  ·  $title" else title
     }
 
     fun paint(row: ChannelBinding, position: Int) {
@@ -45,7 +56,7 @@ class ChannelAdapter : BaseAdapter() {
         row.group.setTextColor((if (lit) 0xff293e20 else 0xffbcc8d8).toInt())
         row.number.setTextColor(when {
             lit -> 0xff344c26
-            row.number.text == "★" || current -> 0xffc1fc62
+            current -> 0xffc1fc62
             else -> 0xff8293ae
         }.toInt())
     }

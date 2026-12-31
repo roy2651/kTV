@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 internal class LivePlayer(
     private val view: PlayerView,
     private val history: RouteHistory = RouteHistory(view.context),
+    private val watched: (Channel) -> Unit = {},
     private val update: () -> Unit
 ) : Player.Listener {
     private val context = view.context
@@ -334,6 +335,7 @@ internal class LivePlayer(
         watchStability()
         if (prefs.contains("blocked/${entry.id}")) prefs.edit { remove("blocked/${entry.id}") }
         if (entry != sample) {
+            watched(entry)
             prefs.edit {
                 putString("route/${entry.id}", fingerprint(url))
                 putString("lastChannel", entry.id)
