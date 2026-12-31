@@ -39,6 +39,14 @@ class CatalogTest {
         assertEquals(listOf("http://192.168.1.1/home","https://tv.example.org/a.m3u8"),result.first().routes)
     }
 
+    @Test fun nationalChannelsPrecedeLocalOnesButKeepPersonalOrder() {
+        val own = Playlist.parse("我的新闻,https://example.org/home")
+        val fixed = Playlist.parse("地方,#genre#\n社区台,https://example.org/tv\n央视,#genre#\nCCTV1,https://example.org/a")
+        val online = Playlist.parse("体育,#genre#\nCCTV-5,https://example.org/b\n江苏卫视,https://example.org/c")
+        assertEquals(listOf("我的新闻", "CCTV1", "CCTV-5", "江苏卫视", "社区台"),
+            Catalog.home(own, fixed, online).map { it.name })
+    }
+
     @Test fun rejectsIncompleteOrEmptyUpdates() {
         listOf("<html>unavailable</html>", "更新时间,#genre#\n广告,http://example.org/a.mp4",
             "卫视,#genre#\n新闻,http://example.org/a.m3u8").forEach {

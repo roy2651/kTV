@@ -20,6 +20,8 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     var loaded = false
         private set
     private var fixed = emptyList<Channel>()
+    private var telecom = emptyList<Channel>()
+    val homeNetwork get() = if (mode == Mode.PERSONAL) emptyList() else telecom
     private var community = Subscription()
     private var fetching = false
     var personal = Subscription()
@@ -30,8 +32,8 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
         private set
     private var onlineStatus = ""
     val channels get() = when (mode) {
-        Mode.ALL -> Catalog.merge(personal.channels, fixed, community.channels)
-        Mode.FIXED -> fixed
+        Mode.ALL -> Catalog.home(personal.channels, fixed, community.channels, telecom)
+        Mode.FIXED -> Catalog.home(emptyList(), fixed, telecom)
         Mode.PERSONAL -> Catalog.merge(personal.channels)
     }
     val status get() = when {
@@ -45,11 +47,15 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     fun open() {
         personalIo.execute {
             val bundled = app.assets.open("stations.txt").bufferedReader().use { Playlist.parse(it.readText()) }
+            val local = app.assets.open("jiangsu.txt").bufferedReader().use {
+                Playlist.parse(it.readText(), multicast = true)
+            }
             val cached = runCatching { mine.read() }.getOrDefault(Subscription())
             val last = runCatching { web.read() }.getOrDefault(Subscription())
             handler.post {
                 if (closed) return@post
                 fixed = bundled
+                telecom = local
                 personal = cached
                 community = last
                 if (mode == Mode.PERSONAL && cached.channels.isEmpty()) mode = Mode.FIXED
@@ -113,7 +119,7 @@ class Sources(context: Context, private val changed: (Boolean) -> Unit, private 
     }
 
     fun edit(replace: Boolean = true, silent: Boolean = false, action: SubscriptionStore.() -> Subscription) {
-        // A file picker can return just after onStart launches a refresh. Queue the user's
+        // A file picker can return just after a refresh starts. Queue the user's
         // replacement behind that refresh so it wins, without starting two concurrent writers.
         if (!loaded || replacing || (!replace && refreshingPersonal)) {
             if (!silent) report("正在读取订阅，请稍候")

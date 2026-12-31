@@ -30,7 +30,7 @@ class SubscriptionStore(private val context: Context, private val online: Boolea
     }
 
     private fun parse(text: String, url: String) =
-        if (online) Catalog.online(text) else Playlist.parse(text, url)
+        if (online) Catalog.online(text) else Playlist.parse(text, url, multicast = url.isEmpty())
 
     fun refreshCommunity(): Subscription {
         check(online)

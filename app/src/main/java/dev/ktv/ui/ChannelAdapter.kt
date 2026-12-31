@@ -24,7 +24,7 @@ class ChannelAdapter : BaseAdapter() {
         val entry = items[position]
         row.number.text = if (entry.id in stars) "★" else (position + 1).toString().padStart(2, '0')
         row.name.text = entry.name
-        row.group.text = entry.group
+        row.group.text = if (entry.multicastOnly) "组播" else entry.group
         paint(row, position)
         return row.root
     }

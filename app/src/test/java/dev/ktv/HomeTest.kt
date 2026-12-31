@@ -21,6 +21,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowAlertDialog
 import java.io.File
 import java.time.Duration
@@ -29,6 +30,8 @@ import java.time.Duration
 @Config(sdk = [34], qualifiers = "zh-rCN-w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeTest {
+    private lateinit var controller: ActivityController<MainActivity>
+
     private fun withHome(state: Bundle? = null, extra: String = "", test: (MainActivity) -> Unit) {
         // Keep tests independent of public streams. The invalid local endpoint never leaves the device.
         val app = RuntimeEnvironment.getApplication()
@@ -38,7 +41,7 @@ class HomeTest {
                 "体育,#genre#\n体育频道,http://127.0.0.1:1/two.m3u8\n" +
                 "体育频道,http://127.0.0.1:1/backup.m3u8\nCCTV-5,http://127.0.0.1:1/three.m3u8\n" + extra
         )
-        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        controller = Robolectric.buildActivity(MainActivity::class.java)
         if (state == null) controller.setup() else controller.setup(state)
         controller.visible().windowFocusChanged(true)
         try {
@@ -95,11 +98,158 @@ class HomeTest {
     @Test fun returningFromPickerWaitsForExistingSubscriptionBeforeConfirming() {
         val state = Bundle().apply { putString("pendingDocument", "content://test/playlist") }
         withHome(state) { activity ->
-            val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
-            assertEquals("替换个人订阅？", shadowOf(dialog).title)
-            dialog.cancel()
+            assertTrue(activity.findViewById<TextView>(R.id.heading).text.startsWith("替换个人订阅？"))
+            assertNull(ShadowAlertDialog.getLatestAlertDialog())
+            activity.onBackPressedDispatcher.onBackPressed()
             assertEquals(3, activity.findViewById<ListView>(R.id.channels).count)
         }
+    }
+
+    @Test fun openingSourceMenuStaysInSameWindowAndPreservesVideo() = withHome { activity ->
+        val main = shadowOf(Looper.getMainLooper())
+        val video = activity.findViewById<PlayerView>(R.id.video)
+        val engine = requireNotNull(video.player)
+        val initial = engine.currentMediaItem
+        val size = video.width to video.height
+        val panel = activity.findViewById<View>(R.id.panel)
+        val options = activity.findViewById<ListView>(R.id.options)
+        val manage = activity.findViewById<View>(R.id.manage)
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        assertTrue(size.first > 0 && size.second > 0)
+        repeat(4) { i ->
+            if (i % 2 == 0) {
+                manage.requestFocusFromTouch()
+                manage.performClick()
+            } else {
+                channels.requestFocusFromTouch()
+                key(activity, KeyEvent.KEYCODE_MENU)
+            }
+            main.idleFor(Duration.ofMillis(100))
+            assertEquals(View.VISIBLE, panel.visibility)
+            assertTrue(options.hasFocus())
+            assertEquals(0, options.selectedItemPosition)
+            assertNull(ShadowAlertDialog.getLatestAlertDialog())
+            assertEquals(size, video.width to video.height)
+            assertTrue(video.isShown)
+            key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+            main.idleFor(Duration.ofMillis(100))
+            assertEquals("频道来源", activity.findViewById<TextView>(R.id.heading).text)
+            activity.onBackPressedDispatcher.onBackPressed()
+            assertTrue(panel.isShown)
+            activity.onBackPressedDispatcher.onBackPressed()
+            main.idleFor(Duration.ofMillis(100))
+            assertFalse(panel.isShown)
+            assertTrue((if (i % 2 == 0) manage else channels).hasFocus())
+            assertSame(engine, video.player)
+            assertSame(initial, engine.currentMediaItem)
+            assertFalse(activity.isFinishing)
+        }
+    }
+
+    @Test fun pauseReleasesBeforeStopAndReturningCannotConfirmExitByAccident() = withHome { activity ->
+        val view = activity.findViewById<PlayerView>(R.id.video)
+        val engine = requireNotNull(view.player)
+        activity.onBackPressedDispatcher.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+        assertTrue(activity.findViewById<View>(R.id.continueWatching).hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.confirmExit).hasFocus())
+        assertSame(engine, view.player)
+        controller.pause()
+        assertNull(view.player)
+        assertFalse(view.keepScreenOn)
+        controller.resume()
+        assertNotNull(view.player)
+        assertNotSame(engine, view.player)
+        assertTrue(activity.findViewById<View>(R.id.continueWatching).hasFocus())
+        assertFalse(activity.isFinishing)
+    }
+
+    @Test fun leftFromFullscreenOpensChannelsThenCategoriesWithoutRetuning() = withHome(
+        extra = "江苏卫视,http://127.0.0.1:1/jiangsu.m3u8"
+    ) { activity ->
+        val main = shadowOf(Looper.getMainLooper())
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        val categories = activity.findViewById<ListView>(R.id.categories)
+        val screen = activity.findViewById<PlayerView>(R.id.video)
+        val engine = requireNotNull(screen.player)
+        val title = activity.findViewById<TextView>(R.id.title)
+        assertTrue(categories.isShown && channels.isShown)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(40))
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(50))
+        assertFalse(categories.isShown)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        main.idleFor(Duration.ofMillis(60))
+        assertTrue(channels.hasFocus())
+        assertEquals(1, channels.selectedItemPosition)
+        val initial = engine.currentMediaItem
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        main.idleFor(Duration.ofMillis(50))
+        assertTrue(categories.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(180))
+        assertEquals(1, channels.count)
+        assertEquals("体育频道", title.text)
+        assertSame(initial, engine.currentMediaItem)
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        main.idleFor(Duration.ofMillis(200))
+        assertEquals("CCTV-5", title.text)
+        assertTrue(channels.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        main.idleFor(Duration.ofMillis(60))
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(200))
+        assertEquals("江苏卫视", title.text)
+        assertSame(engine, screen.player)
+    }
+
+    @Test fun backCancelsBrowseAndOnlyExplicitExitFinishes() = withHome { activity ->
+        val main = shadowOf(Looper.getMainLooper())
+        val menu = activity.findViewById<ListView>(R.id.options)
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        fun back() {
+            activity.onBackPressedDispatcher.onBackPressed()
+            main.idleFor(Duration.ofMillis(100))
+        }
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        back()
+        assertTrue(channels.hasFocus())
+        assertEquals(3, channels.count)
+        assertFalse(menu.isShown)
+        back()
+        val stay = activity.findViewById<View>(R.id.continueWatching)
+        val confirm = activity.findViewById<View>(R.id.confirmExit)
+        assertTrue(stay.isShown && stay.hasFocus())
+        assertTrue(channels.isShown)
+        assertFalse(menu.isShown)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertFalse(activity.isFinishing)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        key(activity, KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(stay.hasFocus())
+        assertFalse(channels.requestFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(100))
+        assertTrue(channels.hasFocus())
+        back()
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(confirm.hasFocus())
+        back()
+        assertFalse(activity.isFinishing)
+        assertTrue(channels.hasFocus())
+        back()
+        assertTrue(stay.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        main.idleFor(Duration.ofMillis(80))
+        assertTrue(confirm.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        main.idleFor(Duration.ofMillis(80))
+        assertTrue(activity.isFinishing)
+        assertNull(activity.findViewById<PlayerView>(R.id.video).player)
     }
 
     @Test fun restoresLegacyFavoritesAndRemovingLastSelectsThePreviousStation() {

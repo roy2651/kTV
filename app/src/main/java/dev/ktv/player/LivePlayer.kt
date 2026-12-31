@@ -15,9 +15,12 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import dev.ktv.data.Channel
+import dev.ktv.data.Playlist
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 
 /** One decoder for both preview and fullscreen. Only a rendered frame counts as a successful tune. */
 @OptIn(UnstableApi::class)
@@ -37,8 +40,16 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
                 return super.getRetryDelayMsFor(loadErrorInfo)
             }
         })
+    private val multicast = ProgressiveMediaSource.Factory { MulticastSource(context) }
+        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
     private val engine = ExoPlayer.Builder(context)
+        .setTrackSelector(DefaultTrackSelector(context).apply {
+            setParameters(buildUponParameters().setExceedRendererCapabilitiesIfNecessary(false))
+        })
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
         .setLoadControl(DefaultLoadControl.Builder()
+            .setTargetBufferBytes(32 * 1024 * 1024)
             .setBufferDurationsMs(10_000, 30_000, 650, 1_500).build())
         .setUsePlatformDiagnostics(false).build()
     private var channel: Channel? = null
@@ -48,6 +59,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
     private val attempted = mutableSetOf<String>()
     private var pending = false
     private var retryOnResume = false
+    private var blocked = false
     var hasFrame = false
         private set
     var failed = false
@@ -63,7 +75,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         engine.addListener(this)
     }
 
-    fun tune(next: Channel, immediate: Boolean = false, manual: Int? = null) {
+    fun tune(next: Channel, immediate: Boolean = false, manual: Int? = null, startPaused: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         cooldown.entries.removeAll { it.value <= now }
         if (manual == null && channel?.id == next.id) {
@@ -78,7 +90,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
             }
         }
         // A refresh can rotate all URLs of the same station while the viewer is paused.
-        val keepPaused = manual == null && channel?.id == next.id && paused && !engine.playWhenReady
+        val keepPaused = startPaused || (manual == null && channel?.id == next.id && paused && !engine.playWhenReady)
         handler.removeCallbacksAndMessages(null)
         channel = null
         engine.stop()
@@ -88,12 +100,18 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         routes = if (manual == null) RouteOrder(next.routes.size, initial, cooling(next))
             else RouteOrder(next.routes.size, manual)
         attempted.clear()
-        retryOnResume = keepPaused
-        failed = false
+        // A feed refresh or a new Activity must not re-open a failed codec unattended.
+        blocked = manual == null && prefs.getBoolean("blocked/${next.id}", false)
+        retryOnResume = keepPaused && !blocked
+        failed = blocked
         hasFrame = false
-        pending = !keepPaused
+        pending = !keepPaused && !blocked
+        if (!pending) {
+            engine.pause()
+            engine.clearMediaItems()
+        }
         update()
-        if (keepPaused) return
+        if (!pending) return
         if (immediate) play() else handler.postDelayed(start, 160)
     }
 
@@ -116,7 +134,9 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
             val item = MediaItem.Builder().setUri(url)
             if (entry.hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
             val media = try {
-                source.createMediaSource(item.build())
+                if (Playlist.isMulticast(url)) {
+                    multicast.createMediaSource(item.setMimeType(MimeTypes.VIDEO_MP2T).build())
+                } else source.createMediaSource(item.build())
             } catch (_: IllegalStateException) {
                 if (!advanceOrStop()) return
                 continue
@@ -132,38 +152,80 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
 
     private fun watch() {
         handler.removeCallbacks(timeout)
+        if (!engine.playWhenReady || engine.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
         handler.postDelayed(timeout, 7000)
     }
 
     private fun failOver() {
         handler.removeCallbacks(timeout)
-        if (failed || pending || channel == null) return
+        if (failed || pending || channel == null || retryOnResume) return
         if (advanceOrStop()) play()
     }
 
     private fun advanceOrStop(): Boolean {
         cooldown[url] = SystemClock.elapsedRealtime() + 120_000
-        while (routes.advance()) {
+        while (attempted.size < MAX_ATTEMPTS && routes.advance()) {
             if (url !in attempted) return true
         }
-        failed = true
-        hasFrame = false
-        engine.stop()
-        update()
+        stopFailed()
         return false
     }
 
+    private fun stopFailed() {
+        handler.removeCallbacksAndMessages(null)
+        failed = true
+        retryOnResume = false
+        hasFrame = false
+        engine.pause()
+        engine.stop()
+        if (blocked) engine.clearMediaItems()
+        update()
+    }
+
     override fun onPlayerError(error: PlaybackException) {
-        if (failed || pending || channel == null) return
-        if (paused) {
+        val entry = channel ?: return
+        if (failed || pending) return
+        // Only input errors can safely try another stream. Stop on unexpected renderer,
+        // decoder, audio output or internal failures instead of cycling hardware resources.
+        val sourceFailure = when (error.errorCode) {
+            in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> true
+            else -> false
+        }
+        if (!sourceFailure) {
+            blocked = true
+            prefs.edit { putBoolean("blocked/${entry.id}", true) }
+            return stopFailed()
+        }
+        if (paused || engine.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             // A playlist refresh may fail while paused. Do not resume audio on another route.
-            retryOnResume = true
+            engine.pause()
+            suspendPlayback()
+            update()
             return
         }
         if (hasFrame && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             // Reload at the live edge once. Until a new frame arrives, errors use normal failover.
             play()
         } else failOver()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (failed || pending || channel == null) return
+        if (!playWhenReady) handler.removeCallbacks(timeout)
+        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && !playWhenReady) {
+            suspendPlayback()
+        }
+        update()
+    }
+
+    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+        if (failed || pending || channel == null || retryOnResume) return
+        if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            handler.removeCallbacks(timeout)
+        } else if (!hasFrame || engine.playbackState == Player.STATE_BUFFERING) watch()
+        update()
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -187,6 +249,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
         if (engine.playbackState == Player.STATE_READY) handler.removeCallbacks(timeout)
         hasFrame = true
         cooldown.remove(url)
+        if (prefs.contains("blocked/${entry.id}")) prefs.edit { remove("blocked/${entry.id}") }
         if (entry != sample) {
             prefs.edit {
                 putString("route/${entry.id}", fingerprint(url))
@@ -199,10 +262,14 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
     override fun onVideoSizeChanged(videoSize: VideoSize) = update()
 
     fun status(): String = when {
+        blocked -> "播放异常，已停止  ·  确定重试或换台"
+        failed && channel?.multicastOnly == true ->
+            "未收到可播放的组播信号\n请检查 IPTV 网络  ·  确定重试"
         failed -> "线路暂不可用  ·  确定重试"
         pending -> "正在选台…"
         ended -> "播放结束  ·  确定重播"
         paused -> "已暂停  ·  确定继续"
+        !hasFrame && channel != null && Playlist.isMulticast(url) -> "正在接收 IPTV 组播…"
         !hasFrame -> "正在连接线路 ${index + 1}…"
         engine.playbackState == Player.STATE_BUFFERING -> "正在缓冲…"
         else -> ""
@@ -216,6 +283,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
             engine.playWhenReady && hasFrame -> {
                 engine.pause()
                 handler.removeCallbacks(timeout)
+                if (Playlist.isMulticast(url)) suspendPlayback()
             }
             !engine.playWhenReady -> {
                 engine.play()
@@ -223,6 +291,14 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
             }
         }
         update()
+    }
+
+    private fun suspendPlayback() {
+        handler.removeCallbacksAndMessages(null)
+        retryOnResume = true
+        hasFrame = false
+        engine.stop()
+        engine.clearMediaItems()
     }
 
     fun release() {
@@ -233,6 +309,7 @@ class LivePlayer(private val view: PlayerView, private val update: () -> Unit) :
     }
 
     companion object {
+        private const val MAX_ATTEMPTS = 8
         val sample = Channel("播放测试", "本地", listOf("asset:///check.mp4"))
         // Remember the address across list reordering without copying credentials to preferences.
         private fun fingerprint(url: String) = url.hashCode().toString()

@@ -1,0 +1,26 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#B0050911" android:clickable="true" android:focusable="false"
+    android:visibility="gone">
+    <LinearLayout android:layout_width="368dp" android:layout_height="wrap_content"
+        android:layout_gravity="center" android:orientation="vertical" android:gravity="center_horizontal"
+        android:padding="26dp" android:background="@drawable/exit_card">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="@string/exit_question" android:textSize="24sp"
+            android:textStyle="bold" android:textColor="#F5F8FF" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="9dp" android:text="@string/exit_hint"
+            android:textSize="16sp" android:textColor="#B7C6D9" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="24dp" android:orientation="horizontal">
+            <Button android:id="@+id/continueWatching" style="@style/Control"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="46dp"
+                android:layout_marginEnd="12dp" android:background="@drawable/action"
+                android:nextFocusRight="@+id/confirmExit" android:text="@string/stay" />
+            <Button android:id="@id/confirmExit" style="@style/Control"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="46dp"
+                android:layout_marginEnd="0dp" android:background="@drawable/action"
+                android:nextFocusLeft="@id/continueWatching" android:text="@string/exit_app" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

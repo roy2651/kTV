@@ -21,6 +21,25 @@ object Catalog {
     fun canonicalId(id: String): String =
         if (id.startsWith("stream/")) "stream/${key(id.removePrefix("stream/"))}" else id
 
+    private val nationalGroups = setOf("央视", "央视台", "央视频道", "卫视", "卫视台", "卫视频道")
+
+    fun national(channel: Channel): Boolean =
+        channel.name.startsWith("CCTV", ignoreCase = true) || channel.name.contains("卫视") ||
+            channel.group in nationalGroups
+
+    // Keep the order of the viewer's personal list, then promote national channels from both feeds.
+    fun home(personal: List<Channel>, vararg feeds: List<Channel>): List<Channel> {
+        val preferred = personal.mapTo(hashSetOf()) { it.id }
+        return merge(personal, *feeds).sortedBy {
+            when {
+                it.id in preferred -> 0
+                national(it) -> 1
+                it.group == "地方" -> 3
+                else -> 2
+            }
+        }
+    }
+
     fun online(text: String): List<Channel> {
         val channels = Playlist.parse(text).mapNotNull { channel ->
             val group = channel.group.removeSuffix("频道")

@@ -6,10 +6,19 @@ import java.util.Locale
 data class Channel(val name: String, val group: String, val routes: List<String>, val hls: Boolean = false) {
     init { require(routes.isNotEmpty()) }
     val id = Catalog.canonicalId("stream/$name")
+    val multicastOnly = routes.all { it.startsWith("rtp://") || it.startsWith("udp://") }
 }
 
 object Playlist {
     private val groupTitle = Regex("""\bgroup-title\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+
+    private val groupAddress = Regex("""(?:rtp|udp)://239[.](\d{1,3})[.](\d{1,3})[.](\d{1,3}):(\d{1,5})""")
+
+    fun isMulticast(text: String): Boolean {
+        val parts = groupAddress.matchEntire(text)?.groupValues ?: return false
+        return (1..3).all { parts[it].toInt() <= 255 && parts[it].toInt().toString() == parts[it] } &&
+            parts[4].toInt() in 1..65535
+    }
 
     fun isHttpUrl(text: String): Boolean = runCatching {
         val uri = URI(text)
@@ -40,7 +49,7 @@ object Playlist {
     }
 
     // A media manifest describes one channel. Never show segments or bitrate variants as stations.
-    fun parse(text: String, sourceUrl: String? = null): List<Channel> {
+    fun parse(text: String, sourceUrl: String? = null, multicast: Boolean = false): List<Channel> {
         val input = text.removePrefix("\uFEFF")
         if (input.trimStart().startsWith("<")) return emptyList()
         if (input.lineSequence().any { it.trimStart().startsWith("#EXT-X-", true) }) {
@@ -51,8 +60,13 @@ object Playlist {
         val routes = linkedMapOf<String, LinkedHashSet<String>>()
         val groups = mutableMapOf<String, String>()
         fun add(name: String, group: String, address: String) {
-            if (name.isBlank() || name.length > 120 || !isHttpUrl(address)) return
-            routes.getOrPut(name) { linkedSetOf() }.add(address)
+            if (name.isBlank() || name.length > 120) return
+            val route = when {
+                isHttpUrl(address) -> address
+                multicast -> address.replaceFirst("://@", "://").takeIf(::isMulticast) ?: return
+                else -> return
+            }
+            routes.getOrPut(name) { linkedSetOf() }.add(route)
             groups.getOrPut(name) { group.take(48).ifBlank { "直播" } }
         }
         var txtGroup = ""

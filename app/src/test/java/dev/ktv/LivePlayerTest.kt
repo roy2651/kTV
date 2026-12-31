@@ -86,4 +86,65 @@ class LivePlayerTest {
         assertEquals(2, player.index)
         assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
     }
+
+    @Test fun decoderFailureStopsUntilExplicitRetryEvenAfterRefreshAndRecreation() {
+        val replacement = channel.copy(routes = listOf(two))
+        withPlayer { player, engine ->
+            player.tune(channel, immediate = true)
+            player.onRenderedFirstFrame()
+            player.onPlayerError(PlaybackException("codec", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+            assertTrue(player.failed)
+            assertFalse(engine.playWhenReady)
+            assertNull(engine.currentMediaItem)
+            player.tune(replacement, immediate = true)
+            player.onRenderedFirstFrame()
+            assertFalse(player.hasFrame)
+            assertTrue(player.failed)
+            assertNull(engine.currentMediaItem)
+        }
+        withPlayer { player, engine ->
+            player.tune(replacement, immediate = true)
+            assertTrue(player.failed)
+            assertNull(engine.currentMediaItem)
+            player.toggle()
+            assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+            player.onRenderedFirstFrame()
+        }
+        withPlayer { player, engine ->
+            player.tune(channel, immediate = true)
+            assertTrue(engine.playWhenReady)
+        }
+    }
+
+    @Test fun audioOutputFailureDoesNotStartBackup() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true)
+        player.onPlayerError(PlaybackException("audio", null, PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED))
+        assertTrue(player.failed)
+        assertNull(engine.currentMediaItem)
+    }
+
+    @Test fun networkErrorsStillTryAnotherRoute() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true)
+        player.onPlayerError(PlaybackException("network", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+    }
+
+    @Test fun resumedPausedChannelDoesNotLoadOrStartAudioUntilOk() = withPlayer { player, engine ->
+        player.tune(channel, immediate = true, startPaused = true)
+        player.tune(channel.copy(routes = listOf(two)), immediate = true)
+        assertTrue(player.paused)
+        assertFalse(engine.playWhenReady)
+        assertNull(engine.currentMediaItem)
+        player.toggle()
+        assertTrue(engine.playWhenReady)
+    }
+
+    @Test fun automaticAttemptsAreBoundedAndManualChoiceStillWorks() = withPlayer { player, engine ->
+        val many = channel.copy(routes = List(20) { "http://127.0.0.1:1/$it.ism/Manifest" } + two)
+        player.tune(many, immediate = true)
+        assertTrue(player.failed)
+        assertEquals(7, player.index)
+        player.tune(many, immediate = true, manual = 20)
+        assertEquals(two, engine.currentMediaItem?.localConfiguration?.uri.toString())
+    }
 }

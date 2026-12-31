@@ -41,6 +41,22 @@ class SourcesTest {
         }
     }
 
+    @Test fun bundledTelecomCatalogIsCompleteAndNotMixedIntoPersonalMode() {
+        withSources(Sources.Mode.FIXED) { sources ->
+            val lan = sources.homeNetwork
+            assertEquals(51, lan.size)
+            assertEquals(18, lan.count { it.group == "央视" })
+            assertEquals(33, lan.count { it.group == "卫视" })
+            assertEquals(51, lan.map { it.routes.single() }.distinct().size)
+            assertTrue(lan.all { it.routes.single().startsWith("rtp://239.49.") })
+            assertEquals(1, sources.channels.count { it.name == "浙江卫视" })
+            assertTrue(sources.channels.first { it.name == "浙江卫视" }.routes.size >= 3)
+            sources.edit { Subscription(listOf(Channel("本地", "测试", listOf("http://localhost/demo")))) }
+            await { sources.mode == Sources.Mode.PERSONAL }
+            assertTrue(sources.homeNetwork.isEmpty())
+        }
+    }
+
     @Test fun missingPersonalListNeverReenablesCommunityMode() {
         SubscriptionStore(app).clear()
         withSources(Sources.Mode.PERSONAL) { sources ->

@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical">
+    <TextView android:id="@+id/heading" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingBottom="10dp"
+        android:textSize="16sp" android:textStyle="bold" android:textColor="#DDE6F4" />
+    <EditText android:id="@+id/address" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:inputType="textUri" android:singleLine="true"
+        android:hint="@string/address_hint" android:imeOptions="actionDone"
+        android:nextFocusDown="@+id/options" android:visibility="gone"
+        android:importantForAutofill="no" android:saveEnabled="false" />
+    <ListView android:id="@id/options" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:divider="@android:color/transparent"
+        android:dividerHeight="6dp" android:scrollbars="none" android:saveEnabled="false"
+        android:listSelector="@android:color/transparent" />
+</LinearLayout>
