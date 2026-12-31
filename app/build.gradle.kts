@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.roy2651.ktv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.1.0"
+        versionCode = 7
+        versionName = "2.1.1"
     }
 
     val keyFile = rootProject.file("signing/keystore.properties")

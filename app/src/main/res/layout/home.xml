@@ -9,8 +9,6 @@
             android:layout_marginEnd="28dp" android:contentDescription="@string/brand"
             android:scaleType="fitCenter" android:src="@drawable/wordmark" />
         <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-        <Button android:id="@+id/stars" style="@style/Control" android:text="@string/stars" />
-        <Button android:id="@+id/manage" style="@style/Control" android:text="@string/manage" />
         <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:layout_marginStart="14dp" android:format12Hour="HH:mm" android:format24Hour="HH:mm"
             android:textSize="20sp" android:textColor="#DDE6F4" />
@@ -26,8 +24,16 @@
                 <LinearLayout android:layout_width="0dp" android:layout_weight="36"
                     android:layout_height="match_parent" android:orientation="vertical">
                     <TextView style="@style/ColumnHeading" android:text="@string/categories" />
-                    <ListView android:id="@+id/categories" style="@style/BrowserList"
-                        android:nextFocusRight="@+id/channels" android:nextFocusUp="@id/stars" />
+                    <Button android:id="@+id/stars" style="@style/Shortcut"
+                        android:drawableStart="@drawable/ic_favorite" android:text="@string/stars"
+                        android:layout_marginBottom="6dp" android:nextFocusDown="@+id/manage" />
+                    <Button android:id="@id/manage" style="@style/Shortcut"
+                        android:drawableStart="@drawable/ic_sources" android:text="@string/manage"
+                        android:nextFocusUp="@id/stars" android:nextFocusDown="@+id/categories" />
+                    <View android:layout_width="match_parent" android:layout_height="1dp"
+                        android:background="#233043" android:layout_marginTop="7dp" android:layout_marginBottom="6dp" />
+                    <ListView android:id="@id/categories" style="@style/BrowserList"
+                        android:nextFocusRight="@+id/channels" android:nextFocusUp="@id/manage" />
                 </LinearLayout>
                 <View android:layout_width="1dp" android:layout_height="match_parent"
                     android:layout_marginStart="11dp" android:layout_marginEnd="11dp" android:background="#233043" />

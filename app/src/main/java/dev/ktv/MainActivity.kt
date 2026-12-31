@@ -38,7 +38,9 @@ class MainActivity : ComponentActivity() {
     private val categories = GroupAdapter()
     private val peek = ChannelAdapter()
     private var browsing: String? = null
-    private var sections = emptyList<ChannelGroup>()
+    private var channelTopBeforeBrowse: Int? = null
+    private val sections get() = categories.items
+    private var favorites: ChannelGroup? = null
     private var fullscreen = false
     private var sample = false
     private var savedId: String? = null
@@ -73,7 +75,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.core.view.ViewCompat.setAccessibilityPaneTitle(exit.root, getString(R.string.exit_question))
-        menu = SidePanel(ui)
+        menu = SidePanel(ui, ::returnToChannels)
         savedId = (state?.getString("current") ?: prefs.getString("lastChannel", null))
             ?.let(Catalog::canonicalId)
         pausedId = state?.getString("paused")
@@ -100,13 +102,22 @@ class MainActivity : ComponentActivity() {
             toggleFavorite()
             true
         }
-        ui.channels.setOnFocusChangeListener { _, focused -> list.focused = focused; paintRows() }
-        ui.stars.setOnClickListener {
-            menu.close()
-            if (sections.none { it.key == ChannelGroup.FAVORITES }) notifyUser("长按频道的确定键即可收藏")
-            else openSection(ChannelGroup.FAVORITES, current?.id)
+        ui.channels.setOnFocusChangeListener { _, focused ->
+            list.focused = focused
+            paintRows()
+            if (focused) updateHelp()
         }
-        ui.manage.setOnClickListener { if (menu.visible) menu.close() else manage() }
+        listOf(ui.stars, ui.manage, ui.route, ui.star).forEach { action ->
+            action.setOnFocusChangeListener { _, focused -> if (focused) updateHelp() }
+        }
+        ui.stars.setOnClickListener {
+            if (favorites == null) {
+                cancelBrowse()
+                ui.stars.requestFocusFromTouch()
+                updateHelp()
+            } else openSection(ChannelGroup.FAVORITES, current?.id)
+        }
+        ui.manage.setOnClickListener { manage() }
         ui.route.setOnClickListener { chooseRoute() }
         ui.star.setOnClickListener { menu.close(); cancelBrowse(); toggleFavorite() }
         ui.video.setOnClickListener { if (fullscreen) player?.toggle() else expand() }
@@ -130,6 +141,8 @@ class MainActivity : ComponentActivity() {
                 if (menu.visible) return menu.back()
                 if (fullscreen) return leaveFullscreen()
                 if (browsing != null) return cancelBrowse()
+                if (ui.stars.hasFocus() || ui.manage.hasFocus() ||
+                    ui.route.hasFocus() || ui.star.hasFocus()) return returnToChannels()
                 previousFocus = ui.root.findFocus()
                 exit.root.isVisible = true
                 ui.root.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -242,8 +255,26 @@ class MainActivity : ComponentActivity() {
         ui.notice.postDelayed(hideInfo, 3200)
     }
 
+    private fun updateHelp() {
+        if (fullscreen || menu.visible) return
+        ui.help.setText(when (ui.root.findFocus()) {
+            ui.stars -> if (favorites == null) R.string.empty_stars else R.string.shortcut_help
+            ui.manage -> R.string.shortcut_help
+            ui.categories -> R.string.category_help
+            ui.route, ui.star -> R.string.action_help
+            else -> R.string.help
+        })
+    }
+
     private fun remoteKey(event: KeyEvent): Boolean {
         val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && sources.loaded) {
+                if (fullscreen) leaveFullscreen()
+                manage()
+            }
+            return true
+        }
         if (fullscreen) {
             if (event.action != KeyEvent.ACTION_DOWN) return false
             val step = when (code) {
@@ -266,25 +297,40 @@ class MainActivity : ComponentActivity() {
                 }
                 code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
                     code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (event.repeatCount == 0) player?.toggle()
-                code == KeyEvent.KEYCODE_INFO || code == KeyEvent.KEYCODE_MENU -> showInfo()
+                code == KeyEvent.KEYCODE_INFO -> showInfo()
                 else -> return false
             }
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN && list.count > 0) {
             val focus = ui.root.findFocus()
+            // One horizontal press crosses a single column, even on remotes with fast repeats.
+            if (event.repeatCount > 0 &&
+                (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) return true
+            if (focus == ui.stars || focus == ui.manage) {
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> ui.stars.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> if (focus == ui.stars) ui.manage.requestFocus() else browse(0)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> focus.performClick()
+                    KeyEvent.KEYCODE_DPAD_LEFT -> Unit
+                    else -> return false
+                }
+                return true
+            }
             if (focus == ui.categories) {
                 val pos = sections.indexOfFirst { it.key == browsing }.coerceAtLeast(0)
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_UP -> if (pos == 0) {
                         cancelBrowse()
-                        ui.stars.requestFocus()
+                        ui.manage.requestFocus()
                     } else browse(pos - 1)
                     KeyEvent.KEYCODE_DPAD_DOWN -> browse((pos + 1).coerceAtMost(sections.lastIndex))
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
                         if (event.repeatCount == 0) openSection(sections[pos].key, current?.id)
-                    KeyEvent.KEYCODE_DPAD_LEFT -> Unit
-                    KeyEvent.KEYCODE_MENU -> if (event.repeatCount == 0) manage()
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        cancelBrowse()
+                        ui.stars.requestFocus()
+                    }
                     else -> return false
                 }
                 return true
@@ -292,14 +338,12 @@ class MainActivity : ComponentActivity() {
             val fromList = focus == ui.channels
             val fromActions = focus == ui.route || focus == ui.star
             when (code) {
-                KeyEvent.KEYCODE_MENU -> { if (event.repeatCount == 0) manage(); return true }
                 KeyEvent.KEYCODE_DPAD_DOWN -> when {
                     fromList -> { moveTo(list.highlighted + 1); return true }
-                    !fromActions -> { moveTo(list.highlighted); return true }
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> when {
                     fromList && list.highlighted > 0 -> { moveTo(list.highlighted - 1); return true }
-                    fromList -> return findViewById<View>(ui.channels.nextFocusUpId).requestFocus()
+                    fromList -> return ui.stars.requestFocus()
                     fromActions -> return ui.manage.requestFocus()
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> when (focus) {
@@ -308,7 +352,8 @@ class MainActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> when (focus) {
                     ui.channels -> {
-                        if (event.repeatCount == 0) browse(sections.indexOfFirst { it.key == categories.active })
+                        if (categories.active == ChannelGroup.FAVORITES) ui.stars.requestFocus()
+                        else browse(sections.indexOfFirst { it.key == categories.active })
                         return true
                     }
                     ui.star -> return ui.route.requestFocus()
@@ -348,12 +393,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshSections() {
-        sections = ChannelGroup.build(channels, list.stars, sources.homeNetwork)
-        categories.items = sections
+        val groups = ChannelGroup.build(channels, list.stars, sources.homeNetwork)
+        favorites = groups.find { it.key == ChannelGroup.FAVORITES }
+        categories.items = groups.filterNot { it.key == ChannelGroup.FAVORITES }
         categories.notifyDataSetChanged()
     }
 
+    private fun sectionFor(key: String) = if (key == ChannelGroup.FAVORITES) favorites
+        else sections.find { it.key == key }
+
     private fun positionGroup(index: Int) {
+        if (index !in sections.indices) return
         val rows = ui.categories
         val height = rows.getChildAt(0)?.height ?: 0
         val step = height + rows.dividerHeight
@@ -365,6 +415,9 @@ class MainActivity : ComponentActivity() {
     // Wait for Right/OK before tuning. The channel column can show a different group in the meantime.
     private fun browse(index: Int) {
         val section = sections.getOrNull(index) ?: return
+        if (browsing == null) {
+            channelTopBeforeBrowse = ui.channels.getChildAt(list.highlighted - ui.channels.firstVisiblePosition)?.top
+        }
         browsing = section.key
         if (!ui.categories.hasFocus()) ui.categories.requestFocusFromTouch()
         positionGroup(index)
@@ -373,43 +426,55 @@ class MainActivity : ComponentActivity() {
         peek.items = section.items
         peek.stars = list.stars
         peek.highlighted = section.items.indexOfFirst { it.id == current?.id }
-        if (ui.channels.adapter !== peek) ui.channels.adapter = peek else peek.notifyDataSetChanged()
         val row = peek.highlighted.coerceAtLeast(0)
         val height = ui.channels.getChildAt(0)?.height ?: 0
-        ui.channels.setSelectionFromTop(row, minOf(row, 2) * (height + ui.channels.dividerHeight))
+        val top = channelTopBeforeBrowse?.takeIf { section.key == categories.active }
+            ?: minOf(row, 2) * (height + ui.channels.dividerHeight)
+        if (ui.channels.adapter !== peek) ui.channels.adapter = peek else peek.notifyDataSetChanged()
+        ui.channels.setSelectionFromTop(row, top)
     }
 
     private fun cancelBrowse() {
         if (browsing == null) return
         browsing = null
-        ui.help.setText(R.string.help)
         ui.channels.adapter = list
-        val index = sections.indexOfFirst { it.key == categories.active }
-        sections.getOrNull(index)?.let { section ->
-            positionGroup(index)
+        sectionFor(categories.active)?.let { section ->
+            positionGroup(sections.indexOf(section))
             ui.channelHeading.text = getString(R.string.group_title, section.name)
         }
+        returnToChannels()
+        channelTopBeforeBrowse?.let { ui.channels.setSelectionFromTop(list.highlighted, it) }
+        channelTopBeforeBrowse = null
+    }
+
+    private fun returnToChannels() {
         focusChannels()
-        ui.channels.setSelection(list.highlighted)
+        if (ui.channels.selectedItemPosition != list.highlighted) ui.channels.setSelection(list.highlighted)
+        updateHelp()
     }
 
     private fun pick(index: Int) {
         val key = browsing
-        if (key == null) select(index)
-        else openSection(key, peek.items.getOrNull(index)?.id)
+        if (key != null) return openSection(key, peek.items.getOrNull(index)?.id)
+        // When OK follows a direction key before the next layout, ListView can still
+        // deliver the old row. Touch events always use the row that was tapped.
+        val rows = ui.channels
+        if (rows.hasFocus() && !rows.isInTouchMode && rows.isLayoutRequested) return
+        select(index)
     }
 
     private fun openSection(key: String, selected: String?, preserveFocus: Boolean = false) {
-        val section = sections.find { it.key == key } ?: sections.firstOrNull() ?: return
+        val section = sectionFor(key) ?: sections.firstOrNull() ?: return
         val items = section.items
         val restoreBrowse = browsing.takeIf { preserveFocus && !menu.visible }
-        browsing = null
+        browsing = restoreBrowse
+        if (restoreBrowse == null) channelTopBeforeBrowse = null
         categories.active = section.key
         categories.notifyDataSetChanged()
         positionGroup(sections.indexOf(section))
         ui.stars.isActivated = section.key == ChannelGroup.FAVORITES
         ui.channelHeading.text = getString(R.string.group_title, section.name)
-        if (!menu.visible) ui.help.setText(R.string.help)
+        updateHelp()
         val index = items.indexOfFirst { it.id == selected }.coerceAtLeast(0)
         val oldTop = when {
             fullscreen -> null

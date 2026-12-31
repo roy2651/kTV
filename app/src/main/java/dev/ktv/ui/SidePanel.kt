@@ -10,11 +10,10 @@ import dev.ktv.R
 import dev.ktv.databinding.HomeBinding
 
 /** Browse settings inside the existing column. Never add a window above the video surface. */
-class SidePanel(private val home: HomeBinding) {
+class SidePanel(private val home: HomeBinding, private val onClose: () -> Unit) {
     private val panel = home.panel
     private val options = panel.options
     private val context = home.root.context
-    private var previous: View? = null
     private var parentMenu: (() -> Unit)? = null
     val visible get() = panel.root.isVisible
 
@@ -52,7 +51,6 @@ class SidePanel(private val home: HomeBinding) {
         choose: (Int) -> Unit
     ) {
         if (!visible) {
-            previous = home.root.findFocus()
             home.browser.visibility = View.INVISIBLE
             home.help.setText(R.string.panel_help)
         }
@@ -85,9 +83,6 @@ class SidePanel(private val home: HomeBinding) {
         panel.address.text.clear()
         panel.root.isVisible = false
         home.browser.isVisible = true
-        home.help.setText(R.string.help)
-        val target = previous ?: home.channels
-        previous = null
-        target.requestFocusFromTouch()
+        onClose()
     }
 }

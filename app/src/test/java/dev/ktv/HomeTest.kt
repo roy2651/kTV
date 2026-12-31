@@ -95,6 +95,144 @@ class HomeTest {
         activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
+    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+
+    @Test fun holdingHorizontalKeysCannotSkipAColumnOrOpenAMenu() = withHome { activity ->
+        fun hold(code: Int) {
+            repeat(4) { repeat ->
+                activity.window.superDispatchKeyEvent(KeyEvent(0L, 10L * repeat, KeyEvent.ACTION_DOWN, code, repeat))
+            }
+            activity.window.superDispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            settle()
+        }
+        hold(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue(activity.findViewById<View>(R.id.categories).hasFocus())
+        hold(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.channels).hasFocus())
+        hold(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.route).hasFocus())
+        assertFalse(activity.findViewById<View>(R.id.panel).isShown)
+    }
+
+    @Test fun shortcutsStayVisibleAndBackRestoresThePlayingStation() = withHome(
+        extra = (1..12).joinToString("\n") { "分组$it,#genre#\n频道$it,http://127.0.0.1:1/$it.m3u8" }
+    ) { activity ->
+        val screen = activity.findViewById<PlayerView>(R.id.video)
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        val groups = activity.findViewById<ListView>(R.id.categories)
+        val stars = activity.findViewById<View>(R.id.stars)
+        val manage = activity.findViewById<View>(R.id.manage)
+        val engine = requireNotNull(screen.player)
+        repeat(8) { key(activity, KeyEvent.KEYCODE_DPAD_DOWN) }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(230))
+        val station = engine.currentMediaItem
+        val firstVisible = channels.firstVisiblePosition
+        assertTrue(firstVisible in 1..7)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        settle()
+        assertEquals(firstVisible, channels.firstVisiblePosition)
+        repeat(9) { key(activity, KeyEvent.KEYCODE_DPAD_DOWN) }
+        settle()
+        assertTrue(groups.hasFocus() && groups.firstVisiblePosition > 0)
+        assertTrue(stars.isShown && manage.isShown)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        settle()
+        assertTrue(stars.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        settle()
+        assertTrue(stars.hasFocus())
+        assertEquals(activity.getString(R.string.empty_stars), activity.findViewById<TextView>(R.id.help).text)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertTrue(manage.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        settle()
+        assertTrue(activity.findViewById<View>(R.id.options).hasFocus())
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(channels.hasFocus())
+        assertEquals(8, channels.selectedItemPosition)
+        assertEquals(firstVisible, channels.firstVisiblePosition)
+        assertSame(station, engine.currentMediaItem)
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(activity.findViewById<View>(R.id.continueWatching).hasFocus())
+    }
+
+    @Test fun favoritesHaveOneEntryAndRemovingTheLastKeepsTheChannel() = withHome { activity ->
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        val groups = activity.findViewById<ListView>(R.id.categories)
+        val stars = activity.findViewById<View>(R.id.stars)
+        val count = groups.count
+        key(activity, KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(stars.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        settle()
+        assertTrue(groups.hasFocus())
+        assertEquals(0, groups.selectedItemPosition)
+        key(activity, KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(activity.findViewById<View>(R.id.manage).hasFocus())
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(channels.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        settle()
+        activity.findViewById<View>(R.id.star).performClick()
+        assertEquals(count, groups.count)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        settle()
+        assertTrue(stars.isActivated && channels.hasFocus())
+        assertEquals(1, channels.count)
+        key(activity, KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue(stars.hasFocus())
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(1, channels.count)
+        assertTrue(activity.findViewById<TextView>(R.id.channelHeading).text.contains("我的收藏"))
+        activity.findViewById<View>(R.id.star).performClick()
+        settle()
+        assertFalse(stars.isActivated)
+        assertEquals(3, channels.count)
+        assertEquals(1, channels.selectedItemPosition)
+        assertEquals("体育频道", activity.findViewById<TextView>(R.id.title).text)
+    }
+
+    @Test fun menuFromFullscreenKeepsThePlayerAndBackReturnsToChannels() = withHome { activity ->
+        val screen = activity.findViewById<PlayerView>(R.id.video)
+        val channels = activity.findViewById<ListView>(R.id.channels)
+        key(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        val title = activity.findViewById<TextView>(R.id.title)
+        assertEquals("体育频道", title.text)
+        key(activity, KeyEvent.KEYCODE_DPAD_CENTER)
+        settle()
+        assertFalse(channels.isShown)
+        assertEquals("体育频道", title.text)
+        val engine = requireNotNull(screen.player)
+        val station = engine.currentMediaItem
+        key(activity, KeyEvent.KEYCODE_MENU)
+        settle()
+        assertTrue(activity.findViewById<View>(R.id.options).hasFocus())
+        assertEquals("体育频道", title.text)
+        assertSame(engine, screen.player)
+        assertSame(station, engine.currentMediaItem)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(channels.hasFocus())
+        assertEquals(1, channels.selectedItemPosition)
+        key(activity, KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(activity.findViewById<View>(R.id.route).hasFocus())
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue(channels.hasFocus())
+        assertFalse(activity.findViewById<View>(R.id.continueWatching).isShown)
+    }
+
     @Test fun returningFromPickerWaitsForExistingSubscriptionBeforeConfirming() {
         val state = Bundle().apply { putString("pendingDocument", "content://test/playlist") }
         withHome(state) { activity ->
@@ -139,7 +277,7 @@ class HomeTest {
             activity.onBackPressedDispatcher.onBackPressed()
             main.idleFor(Duration.ofMillis(100))
             assertFalse(panel.isShown)
-            assertTrue((if (i % 2 == 0) manage else channels).hasFocus())
+            assertTrue(channels.hasFocus())
             assertSame(engine, video.player)
             assertSame(initial, engine.currentMediaItem)
             assertFalse(activity.isFinishing)
