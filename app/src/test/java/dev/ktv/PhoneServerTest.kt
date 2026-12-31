@@ -9,7 +9,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketException
 import java.net.Socket
 import java.util.concurrent.FutureTask
 
@@ -42,8 +45,10 @@ class PhoneServerTest {
             assertTrue(task.isDone)
             return task.get()
         }
+        val key = server.link.substringAfter('#')
+        val origin = server.origin
+        val host = server.host
         try {
-            val key = server.link.substringAfter('#')
             assertTrue(post(key, "https://other.example").startsWith("HTTP/1.1 403"))
             assertTrue(post("000000").startsWith("HTTP/1.1 403"))
             assertTrue(post(server.pin).contains(key))
@@ -53,7 +58,32 @@ class PhoneServerTest {
             assertTrue(post(key).contains("\"ok\":true"))
             assertEquals(1, calls)
         } finally { server.close() }
-        assertTrue(runCatching { Socket(local, port).close() }.isFailure)
+        // Linux may finish a TCP handshake while the blocked accept() is unwinding.
+        // Never accept an authenticated response in that window. Require actual refusal too.
+        val deadline = System.nanoTime() + 2_000_000_000L
+        var refused = false
+        while (!refused && System.nanoTime() < deadline) {
+            Socket().use { socket ->
+                try {
+                    socket.connect(InetSocketAddress(local, port), 500)
+                } catch (_: ConnectException) {
+                    refused = true
+                    return@use
+                }
+                socket.soTimeout = 500
+                try {
+                    val request = "POST /api HTTP/1.1\r\nHost: $host\r\nOrigin: $origin\r\n" +
+                        "Content-Type: application/json\r\nX-Ktv: $key\r\nContent-Length: 2\r\n\r\n{}"
+                    socket.getOutputStream().write(request.toByteArray())
+                    assertEquals(-1, socket.getInputStream().read())
+                } catch (_: SocketException) {
+                    // A reset while the peer closes is safe, but is not proof of refusal.
+                }
+            }
+            if (!refused) Thread.sleep(10)
+        }
+        assertTrue("Server did not stop listening within two seconds", refused)
+        assertEquals(1, calls)
     }
 
     @Test fun rejectDeeplyNestedInputButPermitBracketsInAPlaylist() {
